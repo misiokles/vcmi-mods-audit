@@ -1,0 +1,103 @@
+name: VCMI Mods Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  discover-mods:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Discover VCMI repositories
+        shell: bash
+        run: |
+          mkdir -p output
+
+          python3 <<'PY'
+          import json
+          import urllib.request
+          from pathlib import Path
+
+          output = Path("output")
+
+          def fetch(url):
+              request = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "VCMI-Mods-Audit"}
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return json.load(response)
+
+          def repositories(endpoint):
+              result = []
+              page = 1
+
+              while True:
+                  data = fetch(
+                      f"{endpoint}?per_page=100&page={page}"
+                  )
+                  result.extend(data)
+
+                  if len(data) < 100:
+                      break
+
+                  page += 1
+
+              return [
+                  {
+                      "name": repo["name"],
+                      "repository": repo["full_name"],
+                      "default_branch": repo["default_branch"],
+                      "url": repo["html_url"],
+                      "archived": repo["archived"],
+                      "fork": repo["fork"]
+                  }
+                  for repo in result
+              ]
+
+          index = fetch(
+              "https://raw.githubusercontent.com/"
+              "vcmi/vcmi-mods-repository/develop/vcmi-1.8.json"
+          )
+
+          official = index["availableMods"]
+
+          community = repositories(
+              "https://api.github.com/orgs/vcmi-mods/repos"
+          )
+
+          personal = repositories(
+              "https://api.github.com/users/misiokles/repos"
+          )
+
+          sources = {
+              "vcmi_version": "1.8",
+              "official_index": official,
+              "community_repositories": community,
+              "personal_repositories": personal
+          }
+
+          (output / "sources.json").write_text(
+              json.dumps(sources, indent=2, ensure_ascii=False),
+              encoding="utf-8"
+          )
+
+          print("Official mods:", len(official))
+          print("Community repositories:", len(community))
+          print("Personal repositories:", len(personal))
+
+          PY
+
+      - name: Upload repository inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: VCMI-Mods-Sources
+          path: output/
+          retention-days: 14
+          if-no-files-found: error
