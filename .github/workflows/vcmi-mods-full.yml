@@ -107,7 +107,8 @@ jobs:
 
               match = re.match(
                   r"https://raw\.githubusercontent\.com/"
-r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
+                  r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
+                  url
               )
 
               if match:
@@ -140,7 +141,7 @@ r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
                   ]
 
                   subprocess.run(
-                      cmd, check=True, timeout=300
+                      cmd, check=True, timeout=900
                   )
 
                   commit = git(
@@ -235,7 +236,7 @@ r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
                       "checkout", "HEAD",
                       f"--pathspec-from-file={path_list}",
                       "--pathspec-file-nul"
-                  ], check=True, timeout=300)
+                  ], check=True, timeout=900)
 
                   for root in top_roots:
                       if category == "official":
@@ -338,12 +339,13 @@ r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
           ) as archive:
 
               for name, repo in sorted(extra_repos.items()):
-              if repo.get("size") == 0:
+                  if repo.get("size") == 0:
                       skipped.append({
                           "repository": name,
                           "reason": "Empty repository"
                       })
                       continue
+
                   if name.lower() in official_repos:
                       continue
 
