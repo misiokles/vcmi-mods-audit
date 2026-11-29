@@ -1,0 +1,219 @@
+name: VCMI Mods Audit - Pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_LFS_SKIP_SMUDGE: '1'
+      GIT_LITERAL_PATHSPECS: '1'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+
+    steps:
+      - name: Build lightweight mod archive
+        shell: bash
+        run: |
+          mkdir -p output
+
+          python3 <<'PY'
+          import json
+          import subprocess
+          import tempfile
+          import zipfile
+
+          from pathlib import Path, PurePosixPath
+          from datetime import datetime, timezone
+
+          mods = [
+              ("wake-of-gods", "vcmi-mods/wake-of-gods", "1.8"),
+              ("hota", "vcmi-mods/horn-of-the-abyss", "1.8"),
+              ("courtyard", "vcmi-mods/courtyard", "1.8"),
+              ("tides-of-war", "misiokles/tides-of-war-mine", None)
+          ]
+
+          extensions = {
+              ".json", ".json5", ".lua",
+              ".md", ".txt", ".erm", ".ert"
+          }
+
+          output = Path("output")
+          manifest = []
+          directory_tree = []
+
+          def git(*args):
+              return subprocess.check_output(
+                  ["git", *map(str, args)]
+              )
+
+          with tempfile.TemporaryDirectory() as temp:
+              with zipfile.ZipFile(
+                  output / "VCMI_Mods_Audit.zip",
+                  "w",
+                  compression=zipfile.ZIP_DEFLATED,
+                  compresslevel=6
+              ) as archive:
+
+                  for mod_id, repo, ref in mods:
+                      print(f"Processing {mod_id}", flush=True)
+
+                      folder = Path(temp) / mod_id
+
+                      cmd = [
+                          "git", "clone",
+                          "--depth", "1",
+                          "--filter=blob:none",
+                          "--no-checkout"
+                      ]
+
+                      if ref:
+                          cmd += ["--branch", ref]
+
+                      cmd += [
+                          f"https://github.com/{repo}.git",
+                          str(folder)
+                      ]
+
+                      subprocess.run(cmd, check=True)
+
+                      commit = git(
+                          "-C", folder, "rev-parse", "HEAD"
+                      ).decode().strip()
+
+                      records = git(
+                          "-C", folder,
+                          "ls-tree", "-r", "-z", "HEAD"
+                      ).split(b"\0")
+
+                      files = []
+
+                      for record in records:
+                          if not record:
+                              continue
+
+                          metadata, raw_path = record.split(b"\t", 1)
+                          mode = metadata.split()[0]
+
+                          if mode not in (b"100644", b"100755"):
+                              continue
+
+                          files.append(
+                              PurePosixPath(raw_path.decode("utf-8"))
+                          )
+
+                      roots = sorted(
+                          {
+                              p.parent for p in files
+                              if p.name == "mod.json"
+                          },
+                          key=lambda p: (len(p.parts), str(p))
+                      )
+
+                      top_roots = []
+
+                      for root in roots:
+                          if not any(
+                              root.is_relative_to(parent)
+                              for parent in top_roots
+                          ):
+                              top_roots.append(root)
+
+                      if len(top_roots) == 1:
+                          root = top_roots[0]
+                      else:
+                          matches = [
+                              p for p in top_roots
+                              if p.name.lower() == mod_id.lower()
+                          ]
+
+                          if len(matches) != 1:
+                              raise RuntimeError(
+                                  f"Ambiguous mod root: {repo}: {top_roots}"
+                              )
+
+                          root = matches[0]
+
+                      selected = [
+                          p for p in files
+                          if p.is_relative_to(root)
+                          and p.suffix.lower() in extensions
+                      ]
+
+                      path_list = Path(temp) / f"{mod_id}-paths"
+
+                      path_list.write_bytes(
+                          b"".join(
+                              str(p).encode("utf-8") + b"\0"
+                              for p in selected
+                          )
+                      )
+
+                      subprocess.run(
+                          [
+                              "git", "-C", str(folder),
+                              "checkout", "HEAD",
+                              f"--pathspec-from-file={path_list}",
+                              "--pathspec-file-nul"
+                          ],
+                          check=True
+                      )
+
+                      for path in sorted(selected):
+                          relative = path.relative_to(root)
+
+                          target = (
+                              PurePosixPath(mod_id) / relative
+                          ).as_posix()
+
+                          archive.write(folder / str(path), target)
+                          directory_tree.append(target)
+
+                      manifest.append({
+                          "mod_id": mod_id,
+                          "repository": repo,
+                          "requested_ref": ref,
+                          "commit": commit,
+                          "source_root": str(root),
+                          "files": len(selected)
+                      })
+
+                      print(
+                          f"{mod_id}: {len(selected)} files",
+                          flush=True
+                      )
+
+          (output / "VCMI_Mods_Manifest.json").write_text(
+              json.dumps(
+                  {
+                      "generated": datetime.now(timezone.utc).isoformat(),
+                      "vcmi_version": "1.8",
+                      "mods": manifest
+                  },
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          (output / "VCMI_Mods_DirectoryTree.txt").write_text(
+              "\n".join(sorted(directory_tree)),
+              encoding="utf-8"
+          )
+
+          print("Archive completed successfully.")
+          PY
+
+      - name: Upload audit archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VCMI-Mods-Audit-Pilot
+          path: output/
+          retention-days: 14
+          if-no-files-found: error
