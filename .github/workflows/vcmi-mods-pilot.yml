@@ -37,7 +37,7 @@ jobs:
               ("wake-of-gods", "vcmi-mods/wake-of-gods", "1.8"),
               ("hota", "vcmi-mods/horn-of-the-abyss", "1.8"),
               ("courtyard", "vcmi-mods/courtyard", "1.8"),
-              ("tides-of-war", "misiokles/tides-of-war-mine", None)
+              ("tides-of-war", "vcmi-mods/tides-of-war", "vcmi-1.8")
           ]
 
           extensions = {
