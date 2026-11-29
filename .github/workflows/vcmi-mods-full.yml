@@ -67,7 +67,7 @@ jobs:
           def git(*args):
               return subprocess.check_output(
                   ["git", *map(str, args)],
-                  timeout=300
+                  timeout=900
               )
 
           def repositories(endpoint):
@@ -107,8 +107,7 @@ jobs:
 
               match = re.match(
                   r"https://raw\.githubusercontent\.com/"
-                  r"([\w.-]+/[\w.-]+)/([^/]+)/",
-                  url
+r"([\w.-]+/[\w.-]+)/(?:refs/(?:heads|tags)/)?([^/]+)/",
               )
 
               if match:
@@ -339,12 +338,19 @@ jobs:
           ) as archive:
 
               for name, repo in sorted(extra_repos.items()):
+              if repo.get("size") == 0:
+                      skipped.append({
+                          "repository": name,
+                          "reason": "Empty repository"
+                      })
+                      continue
                   if name.lower() in official_repos:
                       continue
 
                   if name.lower() in {
                       "misiokles/vcmi-mods-audit",
-                      "misiokles/vcmi-headless-qa"
+                      "misiokles/vcmi-headless-qa",
+                      "misiokles/vcmi"
                   }:
                       continue
 
