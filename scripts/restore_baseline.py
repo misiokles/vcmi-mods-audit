@@ -90,38 +90,30 @@ def restore(branch, target, repo, request=gh):
                                   "vcmi-mods-full.yml", "--branch", source,
                                   "--status", "success", "--limit", "30",
                                   "--json", "databaseId,createdAt"))
-        production_pin_seen = False
         for run in sorted(runs, key=lambda x: x["createdAt"], reverse=True):
             rid = int(run["databaseId"])
-            if source == "main":
-                jobs = json.loads(request("api", f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100"))["jobs"]
-                production_pin_seen |= any(
-                    re.fullmatch(r"Engine pin [0-9a-f]{40}", j["name"])
-                    and j["conclusion"] == "success" for j in jobs)
+            jobs = json.loads(request("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100"))["jobs"]
+            pinned = any(re.fullmatch(r"Engine pin [0-9a-f]{40}", j["name"])
+                         and j["conclusion"] == "success" for j in jobs)
+            if not pinned and not (source == "qa-infra-2" and rid == LEGACY_SEED):
+                continue  # Legacy main / preflight-only runs are not migration candidates.
             artifacts = json.loads(request("api", f"repos/{repo}/actions/runs/{rid}/artifacts?per_page=100"))["artifacts"]
             candidates = [a for a in artifacts if a["name"] == ARTIFACT and not a["expired"]]
-            if not candidates:
-                continue
             if len(candidates) != 1:
-                raise RuntimeError(f"Ambiguous baseline artifact for run {rid}")
+                raise RuntimeError(f"Latest eligible baseline {rid} has missing, expired or ambiguous artifacts; refusing rollback")
             with tempfile.TemporaryDirectory(prefix="baseline-", dir=target.parent) as tmp:
                 folder = Path(tmp) / "snapshot"
                 folder.mkdir()
-                try:
-                    request("run", "download", str(rid), "--repo", repo,
-                            "--name", ARTIFACT, "--dir", str(folder))
-                    validate(folder, rid)
-                except (ValueError, KeyError, OSError, zipfile.BadZipFile,
-                        subprocess.SubprocessError) as exc:
-                    print(f"Rejected baseline {rid}: {exc}")
-                    # Never silently roll back a failed/corrupt v2 production snapshot.
-                    if production_pin_seen:
-                        raise RuntimeError("Production baseline failed validation") from exc
-                    continue
+                request("run", "download", str(rid), "--repo", repo,
+                        "--name", ARTIFACT, "--dir", str(folder))
+                validate(folder, rid)
+                if pinned:
+                    expected = (folder / "VCMI_Engine_SHA.txt").read_text().strip()
+                    if sum(j["name"] == "Engine pin " + expected
+                           and j["conclusion"] == "success" for j in jobs) != 1:
+                        raise ValueError("Baseline engine pin does not match artifact")
                 folder.rename(target)
                 return rid, source
-        if source == "main" and production_pin_seen:
-            raise RuntimeError("No usable production baseline; refusing experimental rollback")
     raise RuntimeError("No compatible, unexpired baseline. Restore the last verified snapshot before continuing.")
 
 
