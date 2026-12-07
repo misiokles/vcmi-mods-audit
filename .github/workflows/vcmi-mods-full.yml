@@ -465,6 +465,35 @@ jobs:
           (out / "VCMI_Engine_Manifest.json").write_text(json.dumps(manifest, indent=2))
           PY
 
+      - name: Index engine mechanics source references
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json, re, zipfile
+          from pathlib import Path
+          out = Path("output")
+          sha = (out / "VCMI_Engine_SHA.txt").read_text().strip()
+          patterns = {
+              "VCMI_Bonus_Catalog.json": r"bonus|limiter|propagator|updater",
+              "VCMI_Battle_Actions.json": r"battle.?action|action.?type|battle.?event",
+              "VCMI_Lua_API_Index.json": r"lua|scripting|script.?api"
+          }
+          with zipfile.ZipFile(out / "VCMI_Engine_Reference.zip") as z:
+              for filename, pattern in patterns.items():
+                  entries = []
+                  rx = re.compile(pattern, re.I)
+                  for path in sorted(z.namelist()):
+                      if not rx.search(path):
+                          continue
+                      source = z.read(path).decode("utf-8", errors="replace")
+                      matches = []
+                      for number, line in enumerate(source.splitlines(), 1):
+                          if re.search(r"deprecated|enum\s|register|bind|limiter|propagator|bonusType|BattleAction|lua", line, re.I):
+                              matches.append({"line": number, "text": line.strip()[:500]})
+                      entries.append({"path": path, "source": f"https://github.com/vcmi/vcmi/blob/{sha}/{path}", "references": matches})
+                  (out / filename).write_text(json.dumps({"commit": sha, "method": "heuristic source index", "runtime_validation": "NOT RUN", "files": entries}, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
       - name: Build mod dependency inventory
         shell: bash
         run: |
