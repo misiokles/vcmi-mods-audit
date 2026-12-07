@@ -10,7 +10,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: vcmi-mods-full
+  group: vcmi-mods-full-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -23,7 +23,6 @@ jobs:
       GIT_LFS_SKIP_SMUDGE: '1'
       GIT_LITERAL_PATHSPECS: '1'
       GIT_CONFIG_NOSYSTEM: '1'
-      GIT_CONFIG_GLOBAL: /dev/null
 
     steps:
       - uses: actions/setup-python@v5
@@ -52,6 +51,13 @@ jobs:
         run: python3 -m pip install json5==0.12.1
 
       - name: Build VCMI audit database
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: http.lowSpeedLimit
+          GIT_CONFIG_VALUE_0: '1024'
+          GIT_CONFIG_KEY_1: http.lowSpeedTime
+          GIT_CONFIG_VALUE_1: '60'
         shell: bash
         run: |
           mkdir -p output
@@ -96,7 +102,7 @@ jobs:
           def git(*args):
               return subprocess.check_output(
                   ["git", *map(str, args)],
-                  timeout=900
+                  timeout=180
               )
 
           def repositories(endpoint):
@@ -175,7 +181,7 @@ jobs:
                   ]
 
                   subprocess.run(
-                      cmd, check=True, timeout=900
+                      cmd, check=True, timeout=180
                   )
 
                   commit = git(
@@ -257,13 +263,14 @@ jobs:
                   if not selected:
                       raise RuntimeError("No text files found")
 
+                  selected_set = set(selected)
                   if category == "additional":
                       for root in top_roots:
                           key = (repo.lower(), commit, str(root))
                           if key in stable_roots:
                               for path in files:
                                   if path.is_relative_to(root):
-                                      asset_index.append({"category": category, "repository": repo, "commit": commit, "path": str(path), "blob": blobs[path], "text_included": path in selected})
+                                      asset_index.append({"category": category, "repository": repo, "commit": commit, "path": str(path), "blob": blobs[path], "text_included": path in selected_set})
                               manifest.append({"category": category, "mod_id": mod_id, "repository": repo, "requested_ref": ref, "commit": commit, "source_root": str(root), "archive_path": None, "alias_of": stable_roots[key], "files": 0})
                       top_roots = [root for root in top_roots if (repo.lower(), commit, str(root)) not in stable_roots]
                       if not top_roots:
@@ -284,7 +291,7 @@ jobs:
                       "checkout", "HEAD",
                       f"--pathspec-from-file={path_list}",
                       "--pathspec-file-nul"
-                  ], check=True, timeout=900)
+                  ], check=True, timeout=180)
 
                   for root in top_roots:
                       if category == "official":
@@ -297,7 +304,7 @@ jobs:
                       count = 0
                       for path in files:
                           if path.is_relative_to(root):
-                              asset_index.append({"category": category, "repository": repo, "commit": commit, "path": str(path), "blob": blobs[path], "text_included": path in selected})
+                              asset_index.append({"category": category, "repository": repo, "commit": commit, "path": str(path), "blob": blobs[path], "text_included": path in selected_set})
 
                       for path in selected:
                           if not path.is_relative_to(root):
@@ -383,6 +390,7 @@ jobs:
                           archive, "official"
                       )
                   except Exception as exc:
+                      print(f"ERROR: {type(exc).__name__}: {exc}", flush=True)
                       errors.append({
                           "mod": mod_id,
                           "repository": repo,
@@ -420,6 +428,7 @@ jobs:
                           "additional"
                       )
                   except Exception as exc:
+                      print(f"ERROR: {type(exc).__name__}: {exc}", flush=True)
                       errors.append({
                           "repository": name,
                           "reason": str(exc)
