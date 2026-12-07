@@ -1,0 +1,3 @@
+QA-INFRA-06C: full incremental integration audit and verified engine pin.
+Baseline: newest eligible successful snapshot.
+No forced rebuild, no production release.
