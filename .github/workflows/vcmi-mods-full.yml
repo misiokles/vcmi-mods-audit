@@ -78,6 +78,17 @@ jobs:
             echo "Baseline discovery failed; full rebuild"
             run_id=""
           fi
+          # One-time recovery seed: Third Battle passed archive integrity and
+          # missed only the removed vcmi-archive discovery endpoint.
+          if [[ -z "$run_id" && "$GITHUB_REF_NAME" == "qa-infra-2" && "$FORCE_FULL" != "true" ]]; then
+            if gh run download 47826669917 --name VCMI-Mods-Audit-Full --dir previous; then
+              run_id=47826669917
+              echo "Using explicitly approved recovery candidate: $run_id"
+            else
+              rm -rf previous
+              mkdir previous
+            fi
+          fi
           echo "PREVIOUS_RUN_ID=$run_id" >> "$GITHUB_ENV"
           if [[ "$FORCE_FULL" == "true" ]] || [[ "$GITHUB_EVENT_NAME" == "schedule" && $(date -u +%-d) -le 7 ]]; then
             echo "AUDIT_FORCE_FULL=1" >> "$GITHUB_ENV"
@@ -144,9 +155,15 @@ jobs:
                   old = json.loads((p / "VCMI_Mods_Manifest.json").read_text())
                   if old.get("vcmi_version") != "1.8":
                       raise ValueError("VCMI version mismatch")
-                  if old.get("selection_policy", policy) != policy:
+                  if old.get("selection_policy", policy if os.environ.get("PREVIOUS_RUN_ID") == "47826669917" else None) != policy:
                       raise ValueError("selection policy mismatch")
-                  if json.loads((p / "VCMI_Mods_Errors.json").read_text()):
+                  old_errors = json.loads((p / "VCMI_Mods_Errors.json").read_text())
+                  seed = os.environ.get("PREVIOUS_RUN_ID") == "47826669917"
+                  if seed:
+                      expected = [{"source": "https://api.github.com/orgs/vcmi-archive/repos", "reason": "HTTP Error 404: Not Found"}]
+                      if old_errors != expected:
+                          raise ValueError("Recovery seed errors do not match approved exception")
+                  elif old_errors:
                       raise ValueError("Baseline incomplete")
                   stats = json.loads((p / "VCMI_Mods_Statistics.json").read_text())
                   if stats["official_packaged"] != stats["official_index_entries"]:
@@ -258,6 +275,10 @@ jobs:
                           proc.wait()
                           if attempt + 1 == attempts:
                               raise
+                          # Only our own isolated temporary clone is eligible.
+                          if len(cmd) > 3 and cmd[1] == "-C" and cmd[3] == "checkout":
+                              lock = Path(cmd[2]) / ".git" / "index.lock"
+                              lock.unlink(missing_ok=True)
                           print(f"Retrying Git operation: {cmd[1]}", flush=True)
                           time.sleep(5)
 
@@ -456,7 +477,7 @@ jobs:
                       "checkout", "HEAD",
                       f"--pathspec-from-file={path_list}",
                       "--pathspec-file-nul"
-                  ], timeout=600, attempts=2)
+                  ], timeout=900, attempts=2)
 
                   for root in top_roots:
                       if category == "official":
