@@ -43,7 +43,7 @@ jobs:
           doc = yaml.safe_load(Path(".github/workflows/vcmi-mods-full.yml").read_text())
           count = 0
           for job in doc["jobs"].values():
-              for step in job["steps"]:
+              for step in job.get("steps", []):
                   if "run" not in step:
                       continue
                   script = step["run"]
