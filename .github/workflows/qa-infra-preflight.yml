@@ -59,6 +59,44 @@ jobs:
           assert pyjson5.decode(fixture) == json5.loads(fixture)
           print("PASS:", count, "Python blocks, Bash syntax and JSON5 smoke test")
           PY
+      - name: Regression test malformed mod JSON against actual indexing blocks
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json, os, re, tempfile, zipfile, yaml
+          from pathlib import Path
+          doc = yaml.safe_load(Path(".github/workflows/vcmi-mods-full.yml").read_text())
+          wanted = ("Index bonus usage in mod configurations", "Build mod dependency inventory")
+          steps = {s.get("name"): s for s in doc["jobs"]["build-audit"]["steps"]}
+          scripts = [re.search(r"^python3 <<'PY'\n(.*?)^PY$", steps[name]["run"], re.M | re.S).group(1) for name in wanted]
+          cwd = Path.cwd()
+          with tempfile.TemporaryDirectory() as tmp:
+              try:
+                  os.chdir(tmp)
+                  out = Path("output")
+                  out.mkdir()
+                  (out / "VCMI_Engine_SHA.txt").write_text("0" * 40)
+                  with zipfile.ZipFile(out / "VCMI_Engine_Reference.zip", "w") as z:
+                      z.writestr("lib/Bonus.cpp", "BonusType::TEST_BONUS")
+                  with zipfile.ZipFile(out / "VCMI_Mods_Audit.zip", "w") as z:
+                      z.writestr("bad/mod.json", '{"name":"Bad" "version":"1"}')
+                      z.writestr("bad/creature.json", '{"attack":4 "defense":2}')
+                      z.writestr("good/mod.json", '{name:"Good", depends:[],}')
+                      z.writestr("good/bonus.json", '{type:"TEST_BONUS", val:1,}')
+                  with zipfile.ZipFile(out / "VCMI_Mods_Additional.zip", "w"):
+                      pass
+                  for name, script in zip(wanted, scripts):
+                      exec(compile(script, name, "exec"), {})
+                  usage = json.loads((out / "VCMI_Bonus_Usage.json").read_text())
+                  dependencies = json.loads((out / "VCMI_Dependency_Graph.json").read_text())
+                  assert {x["path"] for x in usage["unparsed"]} == {"bad/mod.json", "bad/creature.json"}
+                  assert [x["path"] for x in dependencies["unparsed"]] == ["bad/mod.json"]
+                  assert any(x["name"] == "TEST_BONUS" and x["occurrences"] == 1 for x in usage["entries"])
+                  assert any(x["name"] == "Good" for x in dependencies["nodes"])
+                  print("PASS: malformed JSON reported, valid JSON5 indexed, both indexing steps completed")
+              finally:
+                  os.chdir(cwd)
+          PY
       - name: Restore recovery artifact
         env:
           GH_TOKEN: ${{ github.token }}
