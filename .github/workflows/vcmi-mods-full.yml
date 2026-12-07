@@ -72,40 +72,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           FORCE_FULL: ${{ inputs.force_full && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          mkdir -p previous
-          run_id=""
-          if candidates=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 30 --json databaseId --jq '.[].databaseId'); then
-            for candidate in $candidates; do
-              if ! gh api "repos/$GH_REPO/actions/runs/$candidate/artifacts" --jq '.artifacts[] | select(.name == "VCMI-Mods-Audit-Full" and .expired == false) | .id' | grep -q '[0-9]'; then
-                continue
-              fi
-              if gh run download "$candidate" --name VCMI-Mods-Audit-Full --dir previous; then
-                run_id="$candidate"
-                break
-              fi
-              rm -rf previous
-              mkdir previous
-            done
-          else
-            echo "Baseline discovery failed"
-          fi
-          # One-time recovery seed: Third Battle passed archive integrity and
-          # missed only the removed vcmi-archive discovery endpoint.
-          if [[ -z "$run_id" && "$GITHUB_REF_NAME" == "qa-infra-2" && "$FORCE_FULL" != "true" ]]; then
-            if gh run download 47826669917 --name VCMI-Mods-Audit-Full --dir previous; then
-              run_id=47826669917
-              echo "Using explicitly approved recovery candidate: $run_id"
-            else
-              rm -rf previous
-              mkdir previous
-            fi
-          fi
-          echo "PREVIOUS_RUN_ID=$run_id" >> "$GITHUB_ENV"
-          if [[ "$FORCE_FULL" == "true" ]] || [[ "$GITHUB_EVENT_NAME" == "schedule" && $(date -u +%-d) -le 7 ]]; then
+          python3 scripts/restore_baseline.py
+          if [[ "$FORCE_FULL" == "true" ]]; then
             echo "AUDIT_FORCE_FULL=1" >> "$GITHUB_ENV"
           fi
 
@@ -269,8 +240,8 @@ jobs:
               return True
 
           load_baseline()
-          if (os.environ.get("GITHUB_REF_NAME") == "qa-infra-2" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and os.environ.get("AUDIT_FORCE_FULL") != "1" and not cache_rows):
-              raise RuntimeError("Incremental QA requires a validated baseline; refusing unintended full rebuild. Use force_full only deliberately.")
+          if os.environ.get("AUDIT_FORCE_FULL") != "1" and not cache_rows:
+              raise RuntimeError("Incremental audit requires a validated baseline; refusing unintended full rebuild. Use force_full only deliberately.")
 
           def fetch(url):
               request = urllib.request.Request(
