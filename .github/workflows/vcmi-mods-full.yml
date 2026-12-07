@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
 
     env:
       GIT_TERMINAL_PROMPT: '0'
@@ -55,9 +55,9 @@ jobs:
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_COUNT: '2'
           GIT_CONFIG_KEY_0: http.lowSpeedLimit
-          GIT_CONFIG_VALUE_0: '1024'
+          GIT_CONFIG_VALUE_0: '128'
           GIT_CONFIG_KEY_1: http.lowSpeedTime
-          GIT_CONFIG_VALUE_1: '60'
+          GIT_CONFIG_VALUE_1: '90'
         shell: bash
         run: |
           mkdir -p output
