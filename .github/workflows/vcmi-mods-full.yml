@@ -2,6 +2,11 @@ name: VCMI Mods Audit - Full
 
 on:
   workflow_dispatch:
+    inputs:
+      force_full:
+        description: Rebuild all sources without reusing previous data
+        type: boolean
+        default: false
   schedule:
     - cron: '30 6 * * 1'
 
@@ -48,7 +53,35 @@ jobs:
           PY
 
       - name: Install JSON5 parser
-        run: python3 -m pip install json5==0.12.1
+        run: python3 -m pip install json5==0.12.1 pyjson5==2.0.1
+
+      - name: Restore previous successful database
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE_FULL: ${{ inputs.force_full || false }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          run_id=""
+          if run_id=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'); then
+            if [[ -n "$run_id" ]]; then
+              if ! gh run download "$run_id" --name VCMI-Mods-Audit-Full --dir previous; then
+                echo "Previous artifact unavailable; full rebuild"
+                rm -rf previous
+                mkdir previous
+                run_id=""
+              fi
+            fi
+          else
+            echo "Baseline discovery failed; full rebuild"
+            run_id=""
+          fi
+          echo "PREVIOUS_RUN_ID=$run_id" >> "$GITHUB_ENV"
+          if [[ "$FORCE_FULL" == "true" ]] || [[ "$GITHUB_EVENT_NAME" == "schedule" && $(date -u +%d) -le 07 ]]; then
+            echo "AUDIT_FORCE_FULL=1" >> "$GITHUB_ENV"
+          fi
 
       - name: Build VCMI audit database
         env:
@@ -64,6 +97,8 @@ jobs:
 
           python3 <<'PY'
           import json
+          import hashlib
+          from collections import defaultdict
           import re
           import subprocess
           import os
@@ -91,6 +126,111 @@ jobs:
           stable_roots = {}
           official_repos = set()
           public_repos = set()
+          cache_rows = defaultdict(list)
+          cache_assets = defaultdict(list)
+          cache_archives = {}
+          cache_names = {}
+          reuse_stats = {"reused_sources": 0, "rebuilt_sources": 0}
+          policy = "text-and-assets-no-hd-v1"
+
+          def source_key(category, repo, ref, mod_id):
+              return (category, repo.lower(), ref, mod_id)
+
+          def load_baseline():
+              if os.environ.get("AUDIT_FORCE_FULL") == "1":
+                  return
+              p = Path("previous")
+              try:
+                  old = json.loads((p / "VCMI_Mods_Manifest.json").read_text())
+                  if old.get("vcmi_version") != "1.8":
+                      raise ValueError("VCMI version mismatch")
+                  if old.get("selection_policy", policy) != policy:
+                      raise ValueError("selection policy mismatch")
+                  if json.loads((p / "VCMI_Mods_Errors.json").read_text()):
+                      raise ValueError("Baseline incomplete")
+                  stats = json.loads((p / "VCMI_Mods_Statistics.json").read_text())
+                  if stats["official_packaged"] != stats["official_index_entries"]:
+                      raise ValueError("Official baseline incomplete")
+                  integrity = {x["archive"]: x for x in json.loads((p / "VCMI_Archive_Integrity.json").read_text())}
+                  for category, name in (("official", "VCMI_Mods_Audit.zip"), ("additional", "VCMI_Mods_Additional.zip")):
+                      with (p / name).open("rb") as f:
+                          if hashlib.file_digest(f, "sha256").hexdigest() != integrity[name]["sha256"]:
+                              raise ValueError("Baseline checksum mismatch: " + name)
+                      z = zipfile.ZipFile(p / name)
+                      cache_archives[category] = z
+                      cache_names[category] = set(z.namelist())
+                      if len(cache_names[category]) != len(z.namelist()):
+                          raise ValueError("Duplicate baseline paths")
+                  for row in old["mods"]:
+                      cache_rows[source_key(row["category"], row["repository"], row["requested_ref"], row["mod_id"])].append(row)
+                  for asset in json.loads((p / "VCMI_Asset_Index.json").read_text()):
+                      if any(re.fullmatch(r"sprites(?:[2-9]|[1-9][0-9]+)x", part, re.I) for part in PurePosixPath(asset["path"]).parts[:-1]):
+                          raise ValueError("Baseline contains excluded HD assets")
+                      cache_assets[(asset["category"], asset["repository"].lower(), asset["commit"])].append(asset)
+                  print(f"Validated baseline: {len(cache_rows)} sources", flush=True)
+              except Exception as exc:
+                  print(f"No usable baseline: {exc}; full rebuild", flush=True)
+                  for z in cache_archives.values():
+                      z.close()
+                  cache_archives.clear()
+                  cache_names.clear()
+                  cache_rows.clear()
+                  cache_assets.clear()
+
+          def remote_commit(repo, ref):
+              if not ref:
+                  return None
+              url = f"https://github.com/{repo}.git"
+              refs = [f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"]
+              raw = subprocess.check_output(["git", "ls-remote", "--exit-code", url, *refs], timeout=60, text=True)
+              found = {line.split()[1]: line.split()[0] for line in raw.splitlines() if line.strip()}
+              branch_sha = found.get(refs[0])
+              tag_sha = found.get(refs[2], found.get(refs[1]))
+              if branch_sha and tag_sha and branch_sha != tag_sha:
+                  return None
+              return branch_sha or tag_sha
+
+          def reuse_source(repo, ref, mod_id, archive, category):
+              rows = cache_rows.get(source_key(category, repo, ref, mod_id), [])
+              if not rows:
+                  return False
+              try:
+                  commit = remote_commit(repo, ref)
+                  if not commit or any(row["commit"] != commit for row in rows):
+                      return False
+                  plans = []
+                  for row in rows:
+                      root = PurePosixPath(row["source_root"])
+                      stable = stable_roots.get((repo.lower(), commit, str(root))) if category == "additional" else None
+                      if row.get("alias_of") != stable:
+                          return False
+                      assets = {x["path"]: x for x in cache_assets.get((category, repo.lower(), commit), []) if PurePosixPath(x["path"]).is_relative_to(root)}
+                      if not assets:
+                          return False
+                      names = []
+                      if stable is None:
+                          prefix = row["archive_path"]
+                          names = [(PurePosixPath(prefix) / PurePosixPath(x["path"]).relative_to(root)).as_posix() for x in assets.values() if x["text_included"]]
+                          if len(names) != row["files"] or any(name not in cache_names[category] for name in names):
+                              return False
+                      plans.append((row, list(assets.values()), names))
+              except Exception as exc:
+                  print(f"Cache miss {repo}: {exc}", flush=True)
+                  return False
+              # Validate all rows before writing anything into the new archive.
+              for row, assets, names in plans:
+                  for name in names:
+                      archive.writestr(name, cache_archives[category].read(name))
+                      directory_tree.append(f"{category}/{name}")
+                  asset_index.extend(assets)
+                  manifest.append(row)
+                  if category == "official":
+                      stable_roots[(repo.lower(), commit, row["source_root"])] = {"archive": "VCMI_Mods_Audit.zip", "path": row["archive_path"]}
+              reuse_stats["reused_sources"] += 1
+              print(f"REUSED: {repo} ({ref}) {commit}", flush=True)
+              return True
+
+          load_baseline()
 
           def fetch(url):
               request = urllib.request.Request(
@@ -183,6 +323,9 @@ jobs:
                       raise RuntimeError("Source is not confirmed public")
                   public_repos.add(repo.lower())
               print(f"Processing {repo} ({ref})", flush=True)
+              if reuse_source(repo, ref, mod_id, archive, category):
+                  return
+              reuse_stats["rebuilt_sources"] += 1
 
               with tempfile.TemporaryDirectory() as temp:
                   folder = Path(temp) / "repo"
@@ -458,7 +601,11 @@ jobs:
                           "reason": str(exc)
                       })
 
+          for cached_archive in cache_archives.values():
+              cached_archive.close()
+
           stats = {
+              **reuse_stats,
               "official_index_entries": len(official),
               "official_packaged": sum(
                   m["category"] == "official"
@@ -486,6 +633,7 @@ jobs:
           save("VCMI_Mods_Manifest.json", {
               "generated": datetime.now(timezone.utc).isoformat(),
               "vcmi_version": "1.8",
+              "selection_policy": policy,
               "mods": manifest
           })
 
@@ -574,7 +722,7 @@ jobs:
         run: |
           python3 <<'PY'
           import json, re, zipfile
-          import json5
+          import json5, pyjson5
           from collections import defaultdict
           from pathlib import Path
           out = Path("output")
@@ -604,7 +752,11 @@ jobs:
                       if not path.lower().endswith((".json", ".json5")):
                           continue
                       try:
-                          value = json5.loads(z.read(path).decode("utf-8-sig"))
+                          source = z.read(path).decode("utf-8-sig")
+                          try:
+                              value = pyjson5.decode(source)
+                          except (ValueError, RecursionError):
+                              value = json5.loads(source)
                       except (ValueError, UnicodeError) as exc:
                           unparsed.append({"archive": archive, "path": path, "reason": str(exc)})
                           continue
@@ -618,7 +770,7 @@ jobs:
         shell: bash
         run: |
           python3 <<'PY'
-          import json, zipfile, json5
+          import json, zipfile, json5, pyjson5
           from pathlib import Path
           out = Path("output")
           nodes, findings = [], []
@@ -628,7 +780,11 @@ jobs:
                       if path.rsplit("/", 1)[-1] != "mod.json":
                           continue
                       try:
-                          data = json5.loads(z.read(path).decode("utf-8-sig"))
+                          source = z.read(path).decode("utf-8-sig")
+                          try:
+                              data = pyjson5.decode(source)
+                          except (ValueError, RecursionError):
+                              data = json5.loads(source)
                           if not isinstance(data, dict):
                               raise ValueError("Expected object")
                       except (ValueError, UnicodeError) as exc:
@@ -645,16 +801,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p previous
-          run_id=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [[ -n "$run_id" ]]; then
-            if ! gh run download "$run_id" --name VCMI-Mods-Audit-Full --dir previous; then
-              echo "Previous artifact unavailable" >&2
-              rm -rf previous
-              mkdir previous
-            fi
-          fi
-          export PREVIOUS_RUN_ID="$run_id"
           python3 <<'PY'
           import json, os
           from pathlib import Path
