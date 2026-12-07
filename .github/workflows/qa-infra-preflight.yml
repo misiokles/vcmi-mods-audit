@@ -1,0 +1,126 @@
+name: QA Infrastructure Preflight
+
+on:
+  push:
+    branches:
+      - qa-infra-2
+    paths:
+      - '.github/workflows/qa-infra-preflight.yml'
+      - '.github/workflows/vcmi-mods-full.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install validation dependencies
+        run: python3 -m pip install PyYAML==6.0.2 json5==0.12.1 pyjson5==2.0.1
+      - name: Validate GitHub Actions syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz -o /tmp/actionlint.tar.gz
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -shellcheck= -pyflakes= .github/workflows/vcmi-mods-full.yml .github/workflows/qa-infra-preflight.yml
+      - name: Validate Python and Bash blocks
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import re, subprocess, yaml, json5, pyjson5
+          from pathlib import Path
+          doc = yaml.safe_load(Path(".github/workflows/vcmi-mods-full.yml").read_text())
+          count = 0
+          for job in doc["jobs"].values():
+              for step in job["steps"]:
+                  if "run" not in step:
+                      continue
+                  script = step["run"]
+                  subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+                  for block in re.findall(r"^ *python3 <<'PY'\n(.*?)^ *PY$", script, re.M | re.S):
+                      compile(block, step.get("name", "script"), "exec")
+                      count += 1
+                  for block in re.findall(r"python3 -c '\n(.*?)^ *'; then", script, re.M | re.S):
+                      compile(block, "inline-engine-python", "exec")
+                      count += 1
+          assert count >= 9, count
+          fixture = '{// comment\n type: "TEST", trailing: [1,2,],}'
+          assert pyjson5.decode(fixture) == json5.loads(fixture)
+          print("PASS:", count, "Python blocks, Bash syntax and JSON5 smoke test")
+          PY
+      - name: Restore recovery artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p previous
+          gh run download 47826669917 --name VCMI-Mods-Audit-Full --dir previous
+      - name: Test real baseline and cache replay without repository downloads
+        shell: bash
+        env:
+          PREVIOUS_RUN_ID: '47826669917'
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          python3 <<'PY'
+          import json, re, tempfile, zipfile, yaml, hashlib
+          from pathlib import Path
+          doc = yaml.safe_load(Path(".github/workflows/vcmi-mods-full.yml").read_text())
+          step = next(s for s in doc["jobs"]["build-audit"]["steps"] if s.get("name") == "Build VCMI audit database")
+          script = re.search(r"^python3 <<'PY'\n(.*?)^PY$", step["run"], re.M | re.S).group(1)
+          prefix = script.split("\nextra_repos = {}", 1)[0]
+          assert len(prefix) < len(script)
+          ns = {}
+          exec(compile(prefix, "audit-functions", "exec"), ns)
+          assert ns["cache_rows"], "Baseline rejected"
+          exclusions = ns["excluded_repos"]
+          assert "vcmi-mods/hd-remastered" in exclusions
+          assert "vcmi-mods/horn-of-the-abyss" not in exclusions
+          old = ns["cache_rows"]
+          selected = [(k, rows) for k, rows in old.items() if k[1] not in exclusions]
+          commits = {}
+          for k, rows in selected:
+              commit = rows[0]["commit"]
+              assert all(r["commit"] == commit for r in rows)
+              assert commits.setdefault((k[1], k[2]), commit) == commit
+          ns["remote_commit"] = lambda repo, ref: commits[(repo.lower(), ref)]
+          with tempfile.TemporaryDirectory() as tmp:
+              for category in ("official", "additional"):
+                  name = Path(tmp) / (category + ".zip")
+                  with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED) as out:
+                      for k, rows in selected:
+                          if k[0] != category:
+                              continue
+                          row = rows[0]
+                          assert ns["reuse_source"](row["repository"], row["requested_ref"], row["mod_id"], out, category), k
+                  with zipfile.ZipFile(name) as out:
+                      assert out.testzip() is None
+                      assert len(out.namelist()) == len(set(out.namelist()))
+                      expected = sum(r["files"] for r in ns["manifest"] if r["category"] == category)
+                      assert len(out.namelist()) == expected
+                      original = ns["cache_archives"][category]
+                      for path in out.namelist():
+                          assert hashlib.sha256(out.read(path)).digest() == hashlib.sha256(original.read(path)).digest(), path
+                  print("PASS replay:", category, expected, "files")
+              k, rows = next((k, r) for k, r in selected if k[0] == "official")
+              ns["remote_commit"] = lambda repo, ref: "0" * 40
+              with zipfile.ZipFile(Path(tmp) / "changed.zip", "w") as out:
+                  row = rows[0]
+                  assert not ns["reuse_source"](row["repository"], row["requested_ref"], row["mod_id"], out, "official")
+                  assert not out.namelist()
+              print("PASS: changed SHA is never reused")
+          assert not any(r["repository"].lower() in exclusions for r in ns["manifest"])
+          assert ns["reuse_stats"]["reused_sources"] == len(selected)
+          print("PASS: replayed", len(selected), "sources;", len(ns["manifest"]), "manifest rows")
+          print("Remote SHA values were simulated from the seed; live update is not tested.")
+          PY
