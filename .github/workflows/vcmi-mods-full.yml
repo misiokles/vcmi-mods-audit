@@ -243,6 +243,9 @@ jobs:
                       for root in top_roots:
                           key = (repo.lower(), commit, str(root))
                           if key in stable_roots:
+                              for path in files:
+                                  if path.is_relative_to(root):
+                                      asset_index.append({"category": category, "repository": repo, "commit": commit, "path": str(path), "blob": blobs[path], "text_included": path in selected})
                               manifest.append({"category": category, "mod_id": mod_id, "repository": repo, "requested_ref": ref, "commit": commit, "source_root": str(root), "archive_path": None, "alias_of": stable_roots[key], "files": 0})
                       top_roots = [root for root in top_roots if (repo.lower(), commit, str(root)) not in stable_roots]
                       if not top_roots:
