@@ -26,8 +26,12 @@ jobs:
       GIT_CONFIG_GLOBAL: /dev/null
 
     steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install JSON5 parser
-        run: python3 -m pip install --user json5==0.12.1
+        run: python3 -m pip install json5==0.12.1
 
       - name: Build VCMI audit database
         shell: bash
@@ -57,6 +61,7 @@ jobs:
           skipped = []
           directory_tree = []
           asset_index = []
+          stable_roots = {}
           official_repos = set()
           public_repos = set()
 
@@ -234,6 +239,16 @@ jobs:
                   if not selected:
                       raise RuntimeError("No text files found")
 
+                  if category == "additional":
+                      for root in top_roots:
+                          key = (repo.lower(), commit, str(root))
+                          if key in stable_roots:
+                              manifest.append({"category": category, "mod_id": mod_id, "repository": repo, "requested_ref": ref, "commit": commit, "source_root": str(root), "archive_path": None, "alias_of": stable_roots[key], "files": 0})
+                      top_roots = [root for root in top_roots if (repo.lower(), commit, str(root)) not in stable_roots]
+                      if not top_roots:
+                          return
+                      selected = [p for p in selected if any(p.is_relative_to(root) for root in top_roots)]
+
                   path_list = Path(temp) / "paths"
 
                   path_list.write_bytes(
@@ -279,6 +294,9 @@ jobs:
                               f"{category}/{target}"
                           )
                           count += 1
+
+                      if category == "official":
+                          stable_roots[(repo.lower(), commit, str(root))] = {"archive": "VCMI_Mods_Audit.zip", "path": str(prefix)}
 
                       manifest.append({
                           "category": category,
