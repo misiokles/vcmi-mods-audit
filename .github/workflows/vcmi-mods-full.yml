@@ -494,6 +494,50 @@ jobs:
                   (out / filename).write_text(json.dumps({"commit": sha, "method": "heuristic source index", "runtime_validation": "NOT RUN", "files": entries}, ensure_ascii=False, indent=2), encoding="utf-8")
           PY
 
+      - name: Index bonus usage in mod configurations
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json, re, zipfile
+          from collections import defaultdict
+          from pathlib import Path
+          out = Path("output")
+          candidates = defaultdict(list)
+          with zipfile.ZipFile(out / "VCMI_Engine_Reference.zip") as z:
+              for path in sorted(z.namelist()):
+                  if not re.search(r"bonus", path, re.I) or not path.endswith((".h", ".hpp", ".cpp")):
+                      continue
+                  for n, line in enumerate(z.read(path).decode("utf-8", errors="replace").splitlines(), 1):
+                      for match in re.finditer(r'\b(?:BonusType::|BONUS_TYPE\()\s*([A-Z][A-Z0-9_]+)\b', line):
+                          candidates[match.group(1)].append({"path": path, "line": n})
+          usage = defaultdict(list)
+          unparsed = []
+          def walk(value, pointer, path, archive):
+              if isinstance(value, dict):
+                  kind = value.get("type")
+                  if isinstance(kind, str) and kind in candidates:
+                      usage[kind].append({"archive": archive, "path": path, "pointer": pointer, "fields": sorted(value), "configuration": value})
+                  for key, child in value.items():
+                      walk(child, pointer + "/" + key.replace("~", "~0").replace("/", "~1"), path, archive)
+              elif isinstance(value, list):
+                  for i, child in enumerate(value):
+                      walk(child, pointer + "/" + str(i), path, archive)
+          for archive in ("VCMI_Mods_Audit.zip", "VCMI_Mods_Additional.zip"):
+              with zipfile.ZipFile(out / archive) as z:
+                  for path in sorted(z.namelist()):
+                      if not path.lower().endswith((".json", ".json5")):
+                          continue
+                      try:
+                          value = json.loads(z.read(path).decode("utf-8-sig"))
+                      except (ValueError, UnicodeError) as exc:
+                          unparsed.append({"archive": archive, "path": path, "reason": str(exc)})
+                          continue
+                      walk(value, "", path, archive)
+          entries = [{"name": name, "engine_references": refs, "occurrences": len(usage[name]), "examples": usage[name][:20]} for name, refs in sorted(candidates.items())]
+          report = {"engine_commit": (out / "VCMI_Engine_SHA.txt").read_text().strip(), "method": "heuristic C++ references and strict JSON type fields", "limitations": ["Not an authoritative bonus enumeration", "Occurrences are not unique mods", "Lua and unparsed JSON excluded", "Zero occurrences does not establish non-use"], "entries": entries, "unparsed": unparsed}
+          (out / "VCMI_Bonus_Usage.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
       - name: Build mod dependency inventory
         shell: bash
         run: |
