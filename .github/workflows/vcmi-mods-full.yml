@@ -54,6 +54,7 @@ jobs:
           directory_tree = []
           asset_index = []
           official_repos = set()
+          public_repos = set()
 
           def fetch(url):
               request = urllib.request.Request(
@@ -121,9 +122,11 @@ jobs:
               if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
                   raise RuntimeError("Invalid repository name")
 
-              metadata = fetch(f"https://api.github.com/repos/{repo}")
-              if metadata.get("private") is not False or metadata.get("visibility") != "public":
-                  raise RuntimeError("Source is not confirmed public")
+              if repo.lower() not in public_repos:
+                  metadata = fetch(f"https://api.github.com/repos/{repo}")
+                  if metadata.get("private") is not False or metadata.get("visibility") != "public":
+                      raise RuntimeError("Source is not confirmed public")
+                  public_repos.add(repo.lower())
               print(f"Processing {repo} ({ref})", flush=True)
 
               with tempfile.TemporaryDirectory() as temp:
@@ -289,6 +292,23 @@ jobs:
                           flush=True
                       )
 
+          extra_repos = {}
+
+          for endpoint in [
+              "https://api.github.com/orgs/vcmi-mods/repos",
+              "https://api.github.com/orgs/vcmi-archive/repos",
+              "https://api.github.com/users/misiokles/repos"
+          ]:
+              try:
+                  for repo in repositories(endpoint):
+                      extra_repos[repo["full_name"]] = repo
+                      public_repos.add(repo["full_name"].lower())
+              except Exception as exc:
+                  errors.append({
+                      "source": endpoint,
+                      "reason": str(exc)
+                  })
+
           index = fetch(
               "https://raw.githubusercontent.com/"
               "vcmi/vcmi-mods-repository/develop/vcmi-1.8.json"
@@ -326,22 +346,6 @@ jobs:
                           "ref": ref,
                           "reason": str(exc)
                       })
-
-          extra_repos = {}
-
-          for endpoint in [
-              "https://api.github.com/orgs/vcmi-mods/repos",
-              "https://api.github.com/orgs/vcmi-archive/repos",
-              "https://api.github.com/users/misiokles/repos"
-          ]:
-              try:
-                  for repo in repositories(endpoint):
-                      extra_repos[repo["full_name"]] = repo
-              except Exception as exc:
-                  errors.append({
-                      "source": endpoint,
-                      "reason": str(exc)
-                  })
 
           with zipfile.ZipFile(
               output / "VCMI_Mods_Additional.zip",
