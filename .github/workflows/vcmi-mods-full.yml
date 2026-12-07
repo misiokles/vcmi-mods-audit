@@ -60,7 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          FORCE_FULL: ${{ inputs.force_full || false }}
+          FORCE_FULL: ${{ inputs.force_full && 'true' || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p previous
@@ -137,6 +137,8 @@ jobs:
           stable_roots = {}
           official_repos = set()
           public_repos = set()
+          excluded_repos = {"vcmi-mods/hd-remastered"}
+          official_excluded = []
           cache_rows = defaultdict(list)
           cache_assets = defaultdict(list)
           cache_archives = {}
@@ -166,7 +168,7 @@ jobs:
                   elif old_errors:
                       raise ValueError("Baseline incomplete")
                   stats = json.loads((p / "VCMI_Mods_Statistics.json").read_text())
-                  if stats["official_packaged"] != stats["official_index_entries"]:
+                  if stats["official_packaged"] != stats.get("official_expected_entries", stats["official_index_entries"]):
                       raise ValueError("Official baseline incomplete")
                   integrity = {x["archive"]: x for x in json.loads((p / "VCMI_Archive_Integrity.json").read_text())}
                   if seed:
@@ -574,6 +576,12 @@ jobs:
                       })
                       continue
 
+                  if repo.lower() in excluded_repos:
+                      official_excluded.append(mod_id)
+                      skipped.append({"category": "official", "mod": mod_id, "repository": repo, "ref": ref, "reason": "Explicit graphical-mod exclusion"})
+                      print(f"SKIPPED (official): {repo} ({ref})", flush=True)
+                      continue
+
                   official_repos.add(repo.lower())
 
                   try:
@@ -596,6 +604,10 @@ jobs:
           ) as archive:
 
               for name, repo in sorted(extra_repos.items()):
+                  if name.lower() in excluded_repos:
+                      skipped.append({"category": "additional", "repository": name, "ref": repo["default_branch"], "reason": "Explicit graphical-mod exclusion"})
+                      print(f"SKIPPED (additional): {name}", flush=True)
+                      continue
                   if repo.get("size") == 0:
                       skipped.append({
                           "repository": name,
@@ -636,6 +648,8 @@ jobs:
               **reuse_stats,
               "baseline_run": os.environ.get("PREVIOUS_RUN_ID") or None,
               "official_index_entries": len(official),
+              "official_expected_entries": len(official) - len(official_excluded),
+              "official_excluded": official_excluded,
               "official_packaged": sum(
                   m["category"] == "official"
                   for m in manifest
@@ -916,7 +930,7 @@ jobs:
               Path("output/VCMI_Mods_Statistics.json").read_text()
           )
 
-          if stats["errors"] or stats["official_packaged"] != stats["official_index_entries"]:
+          if stats["errors"] or stats["official_packaged"] != stats["official_expected_entries"]:
               print("Archive uploaded, but some sources failed.")
               raise SystemExit(1)
 
