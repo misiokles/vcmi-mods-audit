@@ -169,6 +169,10 @@ jobs:
                   if stats["official_packaged"] != stats["official_index_entries"]:
                       raise ValueError("Official baseline incomplete")
                   integrity = {x["archive"]: x for x in json.loads((p / "VCMI_Archive_Integrity.json").read_text())}
+                  if seed:
+                      expected_hashes = {"VCMI_Mods_Audit.zip": "a3655acd2422db56185c6e13854fd23516124e4ccd81b8cc165b244ddd0079f6", "VCMI_Mods_Additional.zip": "171d771d89d880359584d9c4dfbbe75d4f956b234b2d14de7cb6cf7a99c958f4", "VCMI_Engine_Reference.zip": "5e51b1ed90013ca9250c40f653b5d7fabf82a267c10c162c755191d508f9476a"}
+                      if any(integrity[name]["sha256"] != digest for name, digest in expected_hashes.items()):
+                          raise ValueError("Recovery seed archive identity mismatch")
                   for category, name in (("official", "VCMI_Mods_Audit.zip"), ("additional", "VCMI_Mods_Additional.zip")):
                       with (p / name).open("rb") as f:
                           if hashlib.file_digest(f, "sha256").hexdigest() != integrity[name]["sha256"]:
@@ -248,6 +252,8 @@ jobs:
               return True
 
           load_baseline()
+          if (os.environ.get("GITHUB_REF_NAME") == "qa-infra-2" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and os.environ.get("AUDIT_FORCE_FULL") != "1" and not cache_rows):
+              raise RuntimeError("Incremental QA requires a validated baseline; refusing unintended full rebuild. Use force_full only deliberately.")
 
           def fetch(url):
               request = urllib.request.Request(
@@ -628,6 +634,7 @@ jobs:
 
           stats = {
               **reuse_stats,
+              "baseline_run": os.environ.get("PREVIOUS_RUN_ID") or None,
               "official_index_entries": len(official),
               "official_packaged": sum(
                   m["category"] == "official"
