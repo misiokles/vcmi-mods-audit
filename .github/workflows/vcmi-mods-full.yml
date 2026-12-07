@@ -3,6 +3,10 @@ name: VCMI Mods Audit - Full
 on:
   workflow_dispatch:
     inputs:
+      preflight_only:
+        description: Run short diagnostic only (recommended before full audit)
+        type: boolean
+        default: true
       force_full:
         description: Rebuild all sources without reusing previous data
         type: boolean
@@ -19,7 +23,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.preflight_only == true
+    uses: ./.github/workflows/qa-infra-preflight.yml
   build-audit:
+    if: github.event_name != 'workflow_dispatch' || inputs.preflight_only == false
     runs-on: ubuntu-latest
     timeout-minutes: 330
 
@@ -65,18 +73,20 @@ jobs:
           set -euo pipefail
           mkdir -p previous
           run_id=""
-          if run_id=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'); then
-            if [[ -n "$run_id" ]]; then
-              if ! gh run download "$run_id" --name VCMI-Mods-Audit-Full --dir previous; then
-                echo "Previous artifact unavailable; full rebuild"
-                rm -rf previous
-                mkdir previous
-                run_id=""
+          if candidates=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 30 --json databaseId --jq '.[].databaseId'); then
+            for candidate in $candidates; do
+              if ! gh api "repos/$GH_REPO/actions/runs/$candidate/artifacts" --jq '.artifacts[] | select(.name == "VCMI-Mods-Audit-Full" and .expired == false) | .id' | grep -q '[0-9]'; then
+                continue
               fi
-            fi
+              if gh run download "$candidate" --name VCMI-Mods-Audit-Full --dir previous; then
+                run_id="$candidate"
+                break
+              fi
+              rm -rf previous
+              mkdir previous
+            done
           else
-            echo "Baseline discovery failed; full rebuild"
-            run_id=""
+            echo "Baseline discovery failed"
           fi
           # One-time recovery seed: Third Battle passed archive integrity and
           # missed only the removed vcmi-archive discovery endpoint.
