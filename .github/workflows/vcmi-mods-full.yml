@@ -286,6 +286,7 @@ jobs:
               "vcmi/vcmi-mods-repository/develop/vcmi-1.8.json"
           )
 
+          (output / "VCMI_Repository_Index.json").write_text(json.dumps(index, indent=2, ensure_ascii=False), encoding="utf-8")
           official = index["availableMods"]
 
           with zipfile.ZipFile(
@@ -411,6 +412,44 @@ jobs:
           )
 
           print(json.dumps(stats, indent=2))
+          PY
+
+      - name: Build engine reference snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch develop --filter=blob:none --no-checkout https://github.com/vcmi/vcmi.git engine-reference
+          git -C engine-reference rev-parse HEAD > output/VCMI_Engine_SHA.txt
+          python3 <<'PY'
+          import hashlib, json, subprocess, zipfile
+          from pathlib import Path
+          repo = Path("engine-reference")
+          out = Path("output")
+          sha = (out / "VCMI_Engine_SHA.txt").read_text().strip()
+          records = subprocess.check_output(["git", "-C", str(repo), "ls-tree", "-r", "-z", "HEAD"]).split(b"\0")
+          paths = []
+          for record in records:
+              if not record:
+                  continue
+              meta, raw = record.split(b"\t", 1)
+              if meta.split()[0] not in (b"100644", b"100755"):
+                  continue
+              path = raw.decode("utf-8")
+              if path.startswith(("config/", "docs/", "scripts/", "lib/", "server/", "mapeditor/")) and Path(path).suffix.lower() in {".json", ".json5", ".lua", ".md", ".txt", ".h", ".hpp", ".cpp"}:
+                  paths.append(path)
+          if not paths:
+              raise RuntimeError("Empty engine reference")
+          Path("engine-paths").write_bytes(b"".join(p.encode() + b"\0" for p in paths))
+          subprocess.run(["git", "-C", str(repo), "checkout", "HEAD", "--pathspec-from-file=" + str(Path("engine-paths").resolve()), "--pathspec-file-nul"], check=True)
+          archive = out / "VCMI_Engine_Reference.zip"
+          with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+              for path in sorted(paths):
+                  z.write(repo / path, path)
+          with zipfile.ZipFile(archive) as z:
+              if z.testzip() is not None:
+                  raise RuntimeError("Corrupt engine reference")
+          manifest = {"source": "https://github.com/vcmi/vcmi", "commit": sha, "files": len(paths), "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(), "headless_build_match": "NOT VERIFIED"}
+          (out / "VCMI_Engine_Manifest.json").write_text(json.dumps(manifest, indent=2))
           PY
 
       - name: Upload complete audit database
