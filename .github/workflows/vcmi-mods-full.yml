@@ -435,7 +435,7 @@ jobs:
               if meta.split()[0] not in (b"100644", b"100755"):
                   continue
               path = raw.decode("utf-8")
-              if path.startswith(("config/", "docs/", "scripts/", "lib/", "server/", "mapeditor/")) and Path(path).suffix.lower() in {".json", ".json5", ".lua", ".md", ".txt", ".h", ".hpp", ".cpp"}:
+              if path.startswith(("config/", "docs/", "scripts/", "lib/", "server/", "mapeditor/", "AI/", "scripting/", "Mods/")) and Path(path).suffix.lower() in {".json", ".json5", ".lua", ".md", ".txt", ".h", ".hpp", ".cpp"}:
                   paths.append(path)
           if not paths:
               raise RuntimeError("Empty engine reference")
@@ -450,6 +450,30 @@ jobs:
                   raise RuntimeError("Corrupt engine reference")
           manifest = {"source": "https://github.com/vcmi/vcmi", "commit": sha, "files": len(paths), "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(), "headless_build_match": "NOT VERIFIED"}
           (out / "VCMI_Engine_Manifest.json").write_text(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Build mod dependency inventory
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          out = Path("output")
+          nodes, findings = [], []
+          for name in ("VCMI_Mods_Audit.zip", "VCMI_Mods_Additional.zip"):
+              with zipfile.ZipFile(out / name) as z:
+                  for path in sorted(z.namelist()):
+                      if path.rsplit("/", 1)[-1] != "mod.json":
+                          continue
+                      try:
+                          data = json.loads(z.read(path).decode("utf-8-sig"))
+                          if not isinstance(data, dict):
+                              raise ValueError("Expected object")
+                      except (ValueError, UnicodeError) as exc:
+                          findings.append({"archive": name, "path": path, "status": "UNPARSED", "reason": str(exc)})
+                          continue
+                      nodes.append({"archive": name, "path": path, "name": data.get("name"), "version": data.get("version"), "depends": data.get("depends", []), "conflicts": data.get("conflicts", []), "compatibility": data.get("compatibility")})
+          (out / "VCMI_Dependency_Graph.json").write_text(json.dumps({"format": "declared-dependencies-v1", "resolution": "NOT RUN", "nodes": nodes, "unparsed": findings}, ensure_ascii=False, indent=2), encoding="utf-8")
           PY
 
       - name: Upload complete audit database
