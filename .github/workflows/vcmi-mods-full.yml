@@ -26,6 +26,9 @@ jobs:
       GIT_CONFIG_GLOBAL: /dev/null
 
     steps:
+      - name: Install JSON5 parser
+        run: python3 -m pip install --user json5==0.12.1
+
       - name: Build VCMI audit database
         shell: bash
         run: |
@@ -499,6 +502,7 @@ jobs:
         run: |
           python3 <<'PY'
           import json, re, zipfile
+          import json5
           from collections import defaultdict
           from pathlib import Path
           out = Path("output")
@@ -528,13 +532,13 @@ jobs:
                       if not path.lower().endswith((".json", ".json5")):
                           continue
                       try:
-                          value = json.loads(z.read(path).decode("utf-8-sig"))
+                          value = json5.loads(z.read(path).decode("utf-8-sig"))
                       except (ValueError, UnicodeError) as exc:
                           unparsed.append({"archive": archive, "path": path, "reason": str(exc)})
                           continue
                       walk(value, "", path, archive)
           entries = [{"name": name, "engine_references": refs, "occurrences": len(usage[name]), "examples": usage[name][:20]} for name, refs in sorted(candidates.items())]
-          report = {"engine_commit": (out / "VCMI_Engine_SHA.txt").read_text().strip(), "method": "heuristic C++ references and strict JSON type fields", "limitations": ["Not an authoritative bonus enumeration", "Occurrences are not unique mods", "Lua and unparsed JSON excluded", "Zero occurrences does not establish non-use"], "entries": entries, "unparsed": unparsed}
+          report = {"engine_commit": (out / "VCMI_Engine_SHA.txt").read_text().strip(), "method": "heuristic C++ references and JSON5 type fields", "limitations": ["Not an authoritative bonus enumeration", "Occurrences are not unique mods", "Lua and unparsed JSON excluded", "Zero occurrences does not establish non-use"], "entries": entries, "unparsed": unparsed}
           (out / "VCMI_Bonus_Usage.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
           PY
 
@@ -542,7 +546,7 @@ jobs:
         shell: bash
         run: |
           python3 <<'PY'
-          import json, zipfile
+          import json, zipfile, json5
           from pathlib import Path
           out = Path("output")
           nodes, findings = [], []
@@ -552,7 +556,7 @@ jobs:
                       if path.rsplit("/", 1)[-1] != "mod.json":
                           continue
                       try:
-                          data = json.loads(z.read(path).decode("utf-8-sig"))
+                          data = json5.loads(z.read(path).decode("utf-8-sig"))
                           if not isinstance(data, dict):
                               raise ValueError("Expected object")
                       except (ValueError, UnicodeError) as exc:
@@ -598,6 +602,29 @@ jobs:
                   report["changes"].append({"category": key[0], "repository": key[1], "path": key[2], "change": "modified" if a and b else "added" if b else "missing_from_snapshot", "before": a, "after": b})
               report["current_source_errors"] = json.loads((out / "VCMI_Mods_Statistics.json").read_text())["errors"]
           (out / "VCMI_Weekly_Changes.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
+      - name: Verify archive integrity
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          out = Path("output")
+          report = []
+          for name in ("VCMI_Mods_Audit.zip", "VCMI_Mods_Additional.zip", "VCMI_Engine_Reference.zip"):
+              path = out / name
+              with zipfile.ZipFile(path) as z:
+                  bad = z.testzip()
+                  if bad:
+                      raise RuntimeError(f"{name}: corrupt entry {bad}")
+                  names = z.namelist()
+                  if len(names) != len(set(names)):
+                      raise RuntimeError(f"{name}: duplicate archive paths")
+              with path.open("rb") as f:
+                  digest = hashlib.file_digest(f, "sha256").hexdigest()
+              report.append({"archive": name, "files": len(names), "bytes": path.stat().st_size, "sha256": digest})
+          (out / "VCMI_Archive_Integrity.json").write_text(json.dumps(report, indent=2))
           PY
 
       - name: Upload complete audit database
