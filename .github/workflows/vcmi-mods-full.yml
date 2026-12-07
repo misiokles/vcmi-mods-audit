@@ -63,6 +63,9 @@ jobs:
       - name: Install JSON5 parser
         run: python3 -m pip install json5==0.12.1 pyjson5==2.0.1
 
+      - name: Test commit history collector
+        run: python3 scripts/commit_history.py --self-test
+
       - name: Restore previous successful database
         shell: bash
         env:
@@ -870,6 +873,10 @@ jobs:
           (out / "VCMI_Dependency_Graph.json").write_text(json.dumps({"format": "declared-dependencies-v1", "resolution": "NOT RUN", "nodes": nodes, "unparsed": findings}, ensure_ascii=False, indent=2), encoding="utf-8")
           PY
 
+      - name: Collect intermediate commit history
+        shell: bash
+        run: python3 scripts/commit_history.py
+
       - name: Compare with previous successful snapshot
         shell: bash
         env:
@@ -882,7 +889,7 @@ jobs:
           from pathlib import Path
           out = Path("output")
           old = Path("previous/VCMI_Asset_Index.json")
-          report = {"format": "snapshot-diff-v1", "previous_run": os.environ.get("PREVIOUS_RUN_ID"), "status": "NO_BASELINE", "changes": [], "intermediate_commits": "NOT COLLECTED"}
+          report = {"format": "snapshot-diff-v1", "previous_run": os.environ.get("PREVIOUS_RUN_ID"), "status": "NO_BASELINE", "changes": [], "intermediate_commits": json.loads((out / "VCMI_Commit_History.json").read_text())["status"], "history_file": "VCMI_Commit_History.json"}
           if old.is_file():
               def load(path):
                   return {(x["category"], x["repository"], x["path"]): x for x in json.loads(path.read_text())}
@@ -944,5 +951,9 @@ jobs:
               print("Archive uploaded, but some sources failed.")
               raise SystemExit(1)
 
+          history = json.loads(Path("output/VCMI_Commit_History.json").read_text())
+          if history["status"] == "PARTIAL":
+              print("Archive uploaded, but commit history is incomplete. Keep the previous successful baseline.")
+              raise SystemExit(1)
           print("All supported sources processed successfully.")
           PY
