@@ -105,6 +105,56 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/restore_baseline.py
+      - name: Regression test one-way migration and expired baseline
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json, os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from restore_baseline import restore, LEGACY_SEED, ARTIFACT
+          baseline = Path("previous").resolve()
+          actual = int(os.environ["PREVIOUS_RUN_ID"])
+          sha = (baseline / "VCMI_Engine_SHA.txt").read_text().strip()
+          main_run = 100
+          main_ready = False
+          expired = False
+
+          def fake(*args):
+              if args[:2] == ("run", "list"):
+                  branch = args[args.index("--branch") + 1]
+                  rid = main_run if branch == "main" else actual
+                  return json.dumps([{"databaseId": rid, "createdAt": "2026-12-07T20:00:00Z"}])
+              if args[0] == "api":
+                  rid = int(args[1].split("/runs/")[1].split("/")[0])
+                  if "/jobs?" in args[1]:
+                      pin = (rid == main_run and main_ready) or (rid == actual and actual != LEGACY_SEED)
+                      return json.dumps({"jobs": [{"name": "Engine pin " + sha, "conclusion": "success"}] if pin else []})
+                  return json.dumps({"artifacts": [{"name": ARTIFACT, "expired": expired}]})
+              if args[:2] == ("run", "download"):
+                  target = Path(args[args.index("--dir") + 1])
+                  for p in baseline.iterdir():
+                      if p.is_file():
+                          os.link(p, target / p.name)
+                  if int(args[2]) == main_run and not (target / "VCMI_Commit_History.json").exists():
+                      (target / "VCMI_Commit_History.json").write_text('{"status":"COMPLETE"}')
+                  return ""
+              raise AssertionError(args)
+
+          with tempfile.TemporaryDirectory(dir=".") as tmp:
+              root = Path(tmp)
+              assert restore("main", root / "migrate", "test/repo", fake) == (actual, "qa-infra-2")
+              main_ready = True
+              assert restore("main", root / "production", "test/repo", fake) == (main_run, "main")
+              expired = True
+              try:
+                  restore("main", root / "expired", "test/repo", fake)
+              except RuntimeError as exc:
+                  assert "refusing rollback" in str(exc)
+              else:
+                  raise AssertionError("Expired production baseline silently accepted")
+          print("PASS: one-way migration, main precedence, expired baseline refused")
+          PY
       - name: Test real baseline and cache replay without repository downloads
         shell: bash
         env:
