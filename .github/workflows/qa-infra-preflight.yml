@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/qa-infra-preflight.yml'
       - '.github/workflows/vcmi-mods-full.yml'
+      - 'scripts/restore_baseline.py'
+      - 'scripts/commit_history.py'
   workflow_dispatch:
   workflow_call:
 
@@ -99,37 +101,13 @@ jobs:
           PY
       - name: Test commit history collector with local Git fixtures
         run: python3 scripts/commit_history.py --self-test
-      - name: Verify live public commit ranges from Third to Seventh Battle
-        shell: bash
-        run: |
-          python3 <<'PY'
-          import sys
-          sys.path.insert(0, "scripts")
-          from commit_history import fetch_range
-          # Immutable SHAs observed in verified audit artifacts 16076995113 and 16098418133.
-          # Temporary QA-INFRA-04 acceptance probe, remove after validation.
-          cases = [
-              ("vcmi-mods/wake-of-gods", "a32d852f90bb773a8b079509d87aab329ebc3b09", "db7b421949d434e4f963c17f5590af3f5ee43f06", "FAST_FORWARD", 7, 0),
-              ("misiokles/wake-of-gods", "846ccdc5ba10de3441e4e94b4f7f7c62e8982dcd", "bad8d3090b4682a7d88b273839f9f893fadd0c5a", "NON_FAST_FORWARD", 24, 3),
-          ]
-          for repo, old, new, status, added, removed in cases:
-              result = fetch_range(repo, old, new)
-              assert result["status"] == status, result
-              assert len(result["added"]) == added, result
-              assert len(result["removed"]) == removed, result
-              print("PASS live history:", repo, status, added, removed)
-          PY
-      - name: Restore recovery artifact
+      - name: Restore newest verified baseline
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          mkdir -p previous
-          gh run download 47826669917 --name VCMI-Mods-Audit-Full --dir previous
+        run: python3 scripts/restore_baseline.py
       - name: Test real baseline and cache replay without repository downloads
         shell: bash
         env:
-          PREVIOUS_RUN_ID: '47826669917'
           GIT_TERMINAL_PROMPT: '0'
           GIT_CONFIG_GLOBAL: /dev/null
         run: |
@@ -183,5 +161,5 @@ jobs:
           assert not any(r["repository"].lower() in exclusions for r in ns["manifest"])
           assert ns["reuse_stats"]["reused_sources"] == len(selected)
           print("PASS: replayed", len(selected), "sources;", len(ns["manifest"]), "manifest rows")
-          print("Remote SHA values were simulated from the seed; live update is not tested.")
+          print("Remote SHA values were simulated from the selected snapshot; live update is not tested.")
           PY
