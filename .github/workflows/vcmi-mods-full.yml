@@ -415,8 +415,11 @@ jobs:
                   if name.lower() in {
                       "misiokles/vcmi-mods-audit",
                       "misiokles/vcmi-headless-qa",
-                      "misiokles/vcmi"
+                      "misiokles/vcmi",
+                      "misiokles/hota",
+                      "misiokles/yandi-town"
                   }:
+                      skipped.append({"repository": name, "reason": "Explicit additional-source exclusion"})
                       continue
 
                   try:
