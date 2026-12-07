@@ -831,9 +831,9 @@ jobs:
                           source = z.read(path).decode("utf-8-sig")
                           try:
                               value = pyjson5.decode(source)
-                          except (ValueError, RecursionError):
+                          except (pyjson5.Json5DecoderException, ValueError, RecursionError):
                               value = json5.loads(source)
-                      except (ValueError, UnicodeError) as exc:
+                      except (ValueError, UnicodeError, RecursionError) as exc:
                           unparsed.append({"archive": archive, "path": path, "reason": str(exc)})
                           continue
                       walk(value, "", path, archive)
@@ -859,11 +859,11 @@ jobs:
                           source = z.read(path).decode("utf-8-sig")
                           try:
                               data = pyjson5.decode(source)
-                          except (ValueError, RecursionError):
+                          except (pyjson5.Json5DecoderException, ValueError, RecursionError):
                               data = json5.loads(source)
                           if not isinstance(data, dict):
                               raise ValueError("Expected object")
-                      except (ValueError, UnicodeError) as exc:
+                      except (ValueError, UnicodeError, RecursionError) as exc:
                           findings.append({"archive": name, "path": path, "status": "UNPARSED", "reason": str(exc)})
                           continue
                       nodes.append({"archive": name, "path": path, "name": data.get("name"), "version": data.get("version"), "depends": data.get("depends", []), "conflicts": data.get("conflicts", []), "compatibility": data.get("compatibility")})
