@@ -368,7 +368,6 @@ jobs:
 
           for endpoint in [
               "https://api.github.com/orgs/vcmi-mods/repos",
-              "https://api.github.com/orgs/vcmi-archive/repos",
               "https://api.github.com/users/misiokles/repos"
           ]:
               try:
