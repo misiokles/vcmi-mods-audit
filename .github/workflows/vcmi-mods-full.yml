@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: vcmi-mods-full
@@ -486,6 +487,44 @@ jobs:
                           continue
                       nodes.append({"archive": name, "path": path, "name": data.get("name"), "version": data.get("version"), "depends": data.get("depends", []), "conflicts": data.get("conflicts", []), "compatibility": data.get("compatibility")})
           (out / "VCMI_Dependency_Graph.json").write_text(json.dumps({"format": "declared-dependencies-v1", "resolution": "NOT RUN", "nodes": nodes, "unparsed": findings}, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
+      - name: Compare with previous successful snapshot
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          run_id=$(gh run list --workflow vcmi-mods-full.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n "$run_id" ]]; then
+            if ! gh run download "$run_id" --name VCMI-Mods-Audit-Full --dir previous; then
+              echo "Previous artifact unavailable" >&2
+              rm -rf previous
+              mkdir previous
+            fi
+          fi
+          export PREVIOUS_RUN_ID="$run_id"
+          python3 <<'PY'
+          import json, os
+          from pathlib import Path
+          out = Path("output")
+          old = Path("previous/VCMI_Asset_Index.json")
+          report = {"format": "snapshot-diff-v1", "previous_run": os.environ.get("PREVIOUS_RUN_ID"), "status": "NO_BASELINE", "changes": [], "intermediate_commits": "NOT COLLECTED"}
+          if old.is_file():
+              def load(path):
+                  return {(x["category"], x["repository"], x["path"]): x for x in json.loads(path.read_text())}
+              before = load(old)
+              after = load(out / "VCMI_Asset_Index.json")
+              report["status"] = "COMPARED"
+              for key in sorted(before.keys() | after.keys()):
+                  a, b = before.get(key), after.get(key)
+                  if a and b and a["blob"] == b["blob"]:
+                      continue
+                  report["changes"].append({"category": key[0], "repository": key[1], "path": key[2], "change": "modified" if a and b else "added" if b else "missing_from_snapshot", "before": a, "after": b})
+              report["current_source_errors"] = json.loads((out / "VCMI_Mods_Statistics.json").read_text())["errors"]
+          (out / "VCMI_Weekly_Changes.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
           PY
 
       - name: Upload complete audit database
