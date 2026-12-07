@@ -30,6 +30,24 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Preflight Python syntax
+        run: |
+          python3 <<'PY'
+          import re, textwrap
+          from pathlib import Path
+          source = Path(".github/workflows/vcmi-mods-full.yml").read_text()
+          blocks = re.findall(r"^          python3 <<'PY'\n(.*?)^          PY$", source, re.M | re.S)
+          if len(blocks) < 7:
+              raise RuntimeError(f"Unexpected Python block count: {len(blocks)}")
+          for i, block in enumerate(blocks, 1):
+              compile(textwrap.dedent(block), f"workflow-block-{i}", "exec")
+          print(f"Syntax OK: {len(blocks)} Python blocks")
+          PY
+
       - name: Install JSON5 parser
         run: python3 -m pip install json5==0.12.1
 
