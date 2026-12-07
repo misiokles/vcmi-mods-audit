@@ -1,6 +1,10 @@
 name: VCMI Mods Audit - Full
 
 on:
+  # Explicit integration request; restricted to experimental branch.
+  push:
+    branches: [qa-infra-2]
+    paths: ['.github/qa-integration-request.txt']
   workflow_dispatch:
     inputs:
       preflight_only:
