@@ -97,6 +97,28 @@ jobs:
               finally:
                   os.chdir(cwd)
           PY
+      - name: Test commit history collector with local Git fixtures
+        run: python3 scripts/commit_history.py --self-test
+      - name: Verify live public commit ranges from Third to Seventh Battle
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          from commit_history import fetch_range
+          # Immutable SHAs observed in verified audit artifacts 16076995113 and 16098418133.
+          # Temporary QA-INFRA-04 acceptance probe, remove after validation.
+          cases = [
+              ("vcmi-mods/wake-of-gods", "a32d852f90bb773a8b079509d87aab329ebc3b09", "db7b421949d434e4f963c17f5590af3f5ee43f06", "FAST_FORWARD", 7, 0),
+              ("misiokles/wake-of-gods", "846ccdc5ba10de3441e4e94b4f7f7c62e8982dcd", "bad8d3090b4682a7d88b273839f9f893fadd0c5a", "NON_FAST_FORWARD", 24, 3),
+          ]
+          for repo, old, new, status, added, removed in cases:
+              result = fetch_range(repo, old, new)
+              assert result["status"] == status, result
+              assert len(result["added"]) == added, result
+              assert len(result["removed"]) == removed, result
+              print("PASS live history:", repo, status, added, removed)
+          PY
       - name: Restore recovery artifact
         env:
           GH_TOKEN: ${{ github.token }}
