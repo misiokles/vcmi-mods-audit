@@ -30,6 +30,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.preflight_only == false
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    outputs:
+      engine_sha: ${{ steps.engine-pin.outputs.sha }}
 
     env:
       GIT_TERMINAL_PROMPT: '0'
@@ -957,3 +959,36 @@ jobs:
               raise SystemExit(1)
           print("All supported sources processed successfully.")
           PY
+
+      - name: Expose verified engine identity
+        id: engine-pin
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          out = Path("output")
+          sha = (out / "VCMI_Engine_SHA.txt").read_text().strip()
+          manifest = json.loads((out / "VCMI_Engine_Manifest.json").read_text())
+          assert re.fullmatch(r"[0-9a-f]{40}", sha)
+          assert sha == manifest["commit"]
+          with (out / "VCMI_Engine_Reference.zip").open("rb") as f:
+              assert hashlib.file_digest(f, "sha256").hexdigest() == manifest["sha256"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"sha={sha}\n")
+          PY
+
+  engine-pin:
+    needs: build-audit
+    if: needs.build-audit.result == 'success'
+    name: Engine pin ${{ needs.build-audit.outputs.engine_sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm public engine identity
+        env:
+          ENGINE_SHA: ${{ needs.build-audit.outputs.engine_sha }}
+        shell: bash
+        run: |
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "Verified audit engine commit: $ENGINE_SHA"
