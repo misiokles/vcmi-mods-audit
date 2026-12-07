@@ -79,7 +79,7 @@ jobs:
             run_id=""
           fi
           echo "PREVIOUS_RUN_ID=$run_id" >> "$GITHUB_ENV"
-          if [[ "$FORCE_FULL" == "true" ]] || [[ "$GITHUB_EVENT_NAME" == "schedule" && $(date -u +%d) -le 07 ]]; then
+          if [[ "$FORCE_FULL" == "true" ]] || [[ "$GITHUB_EVENT_NAME" == "schedule" && $(date -u +%-d) -le 7 ]]; then
             echo "AUDIT_FORCE_FULL=1" >> "$GITHUB_ENV"
           fi
 
@@ -518,6 +518,7 @@ jobs:
                       extra_repos[repo["full_name"]] = repo
                       public_repos.add(repo["full_name"].lower())
               except Exception as exc:
+                  print(f"ERROR: {endpoint}: {exc}", flush=True)
                   errors.append({
                       "source": endpoint,
                       "reason": str(exc)
@@ -654,6 +655,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${AUDIT_FORCE_FULL:-0}" != "1" ]]; then
+            if python3 -c '
+          import hashlib, json, shutil, subprocess
+          from pathlib import Path
+          p, out = Path("previous"), Path("output")
+          try:
+              sha = subprocess.check_output(["git", "ls-remote", "--exit-code", "https://github.com/vcmi/vcmi.git", "refs/heads/develop"], text=True, timeout=60).split()[0]
+              old = json.loads((p / "VCMI_Engine_Manifest.json").read_text())
+              if old["commit"] != sha or (p / "VCMI_Engine_SHA.txt").read_text().strip() != sha:
+                  raise ValueError("Engine changed")
+              with (p / "VCMI_Engine_Reference.zip").open("rb") as f:
+                  if hashlib.file_digest(f, "sha256").hexdigest() != old["sha256"]:
+                      raise ValueError("Engine baseline checksum mismatch")
+              for name in ("VCMI_Engine_Reference.zip", "VCMI_Engine_SHA.txt", "VCMI_Engine_Manifest.json"):
+                  shutil.copyfile(p / name, out / name)
+              print("REUSED engine reference", sha)
+          except Exception as exc:
+              print("Engine cache miss:", exc)
+              raise SystemExit(1)
+          '; then
+              exit 0
+            fi
+          fi
           git clone --depth 1 --branch develop --filter=blob:none --no-checkout https://github.com/vcmi/vcmi.git engine-reference
           git -C engine-reference rev-parse HEAD > output/VCMI_Engine_SHA.txt
           python3 <<'PY'
@@ -864,7 +888,7 @@ jobs:
               Path("output/VCMI_Mods_Statistics.json").read_text()
           )
 
-          if stats["errors"]:
+          if stats["errors"] or stats["official_packaged"] != stats["official_index_entries"]:
               print("Archive uploaded, but some sources failed.")
               raise SystemExit(1)
 
