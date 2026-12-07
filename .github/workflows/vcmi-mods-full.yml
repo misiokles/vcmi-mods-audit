@@ -66,6 +66,9 @@ jobs:
           import json
           import re
           import subprocess
+          import os
+          import signal
+          import time
           import tempfile
           import urllib.request
           import zipfile
@@ -98,6 +101,25 @@ jobs:
                   request, timeout=60
               ) as response:
                   return json.load(response)
+
+          def run_git(cmd, timeout=600, attempts=2):
+              for attempt in range(attempts):
+                  with subprocess.Popen(cmd, start_new_session=True) as proc:
+                      try:
+                          code = proc.wait(timeout=timeout)
+                          if code:
+                              raise subprocess.CalledProcessError(code, cmd)
+                          return
+                      except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                          try:
+                              os.killpg(proc.pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          proc.wait()
+                          if attempt + 1 == attempts:
+                              raise
+                          print(f"Retrying Git operation: {cmd[1]}", flush=True)
+                          time.sleep(5)
 
           def git(*args):
               return subprocess.check_output(
@@ -180,9 +202,7 @@ jobs:
                       str(folder)
                   ]
 
-                  subprocess.run(
-                      cmd, check=True, timeout=180
-                  )
+                  run_git(cmd, timeout=300, attempts=1)
 
                   commit = git(
                       "-C", folder, "rev-parse", "HEAD"
@@ -208,6 +228,8 @@ jobs:
                           continue
 
                       path = PurePosixPath(raw_path.decode("utf-8"))
+                      if any(re.fullmatch(r"sprites[2-9][0-9]*x|sprites1[0-9]+x", part, re.I) for part in path.parts[:-1]):
+                          continue
                       files.append(path)
                       blobs[path] = metadata.split()[2].decode("ascii")
 
@@ -286,12 +308,12 @@ jobs:
                       )
                   )
 
-                  subprocess.run([
+                  run_git([
                       "git", "-C", str(folder),
                       "checkout", "HEAD",
                       f"--pathspec-from-file={path_list}",
                       "--pathspec-file-nul"
-                  ], check=True, timeout=180)
+                  ], timeout=600, attempts=2)
 
                   for root in top_roots:
                       if category == "official":
