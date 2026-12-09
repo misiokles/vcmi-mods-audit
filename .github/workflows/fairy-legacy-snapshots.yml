@@ -1,0 +1,40 @@
+name: Fairy Legacy - pinned public snapshots
+on:
+  push:
+    branches: [qa/fairy-legacy-snapshots]
+    paths: ['.github/workflows/fairy-legacy-snapshots.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch and verify exact public revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/snapshots" "${RUNNER_TEMP}/fairy-source"
+          cd "${RUNNER_TEMP}/fairy-source"
+          git init -q
+          git remote add origin https://github.com/vcmi-mods/fairy-town.git
+          while read -r edition sha; do
+            git fetch --no-tags --depth=1 origin "$sha"
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            git archive --format=zip --prefix="fairy-${edition}/" -o "${GITHUB_WORKSPACE}/snapshots/${edition}.zip" "$sha"
+            printf '%s %s\n' "$edition" "$sha" >> "${GITHUB_WORKSPACE}/snapshots/COMMITS.txt"
+          done <<'EOF'
+          renaissance c6a8c4b16e772b69be9b19f46b71e3551d05ad73
+          highlands 31fad271de485e1bf3ae86c69c5c88e55e98367e
+          reformation 80c6b8892e26e86684f10e7368b6d1033f7fd0ec
+          modern aac216300bf333b59274dc3297a1aaa1cdbc87eb
+          EOF
+          cd "${GITHUB_WORKSPACE}/snapshots"
+          sha256sum -- *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fairy-Legacy-Pinned-Snapshots
+          path: snapshots/
+          retention-days: 14
+          if-no-files-found: error
