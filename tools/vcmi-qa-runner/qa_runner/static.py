@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 import hashlib, json, math, re, subprocess, tempfile
 import json5
+from .def_frames import groups as def_groups
 from jsonschema import Draft7Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
@@ -183,6 +184,32 @@ def scan(files, *, identity, schemas=None, asset_paths=None, available=None, lua
             if kind=="spell" and isinstance(obj.get("levels"),dict) and "base" in obj["levels"]:
                 check("ENTITY_INHERIT_REQUIRED","NOT_RUN"); continue
             schema_check(kind+".json",obj,refpath,(ident,))
+            if kind=="creature":
+                graphics=obj.get("graphics",{})
+                missile=graphics.get("missile",{}) if isinstance(graphics,dict) else {}
+                if isinstance(missile,dict) and "attackClimaxFrame" in missile:
+                    code="RANGED_CLIMAX_FRAME"; frame=missile["attackClimaxFrame"]
+                    ptr=(ident,"graphics","missile","attackClimaxFrame")
+                    anim=graphics.get("animation")
+                    if type(frame) is not int or frame<1:
+                        issue(code,"error",refpath,"Expected positive one-based integer",ptr); continue
+                    if not isinstance(anim,str):
+                        check(code,"NOT_RUN"); continue
+                    stem=anim.removesuffix(".def").removesuffix(".DEF")
+                    base=join(r,"Content","Sprites",stem).casefold()
+                    paths=folded.get(base+".def",[])
+                    # JSON animation overrides may change the effective frame count.
+                    if base+".json" in {x.casefold() for x in inventory} or len(paths)!=1 or files.get(paths[0]) is None:
+                        check(code,"NOT_RUN"); continue
+                    try: counts=def_groups(files[paths[0]])
+                    except ValueError as e:
+                        issue(code,"blocked",refpath,e,ptr); continue
+                    for group in (14,15,16):
+                        if not counts.get(group): check(code,"NOT_RUN")
+                        elif frame>counts[group]:
+                            issue(code,"error",refpath,f"Group {group}: climax {frame}, only {counts[group]} frames",ptr)
+                        else: check(code,"PASS")
+
         for dep in data.get("depends",[]) if isinstance(data.get("depends"),list) else []:
             if not isinstance(dep,str): continue
             if dep.casefold() not in available and dep.casefold()!="core":
