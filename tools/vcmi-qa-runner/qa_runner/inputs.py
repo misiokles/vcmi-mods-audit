@@ -200,8 +200,8 @@ def local_files(path):
         result={}
         for p in walk_local(path):
             n=p.relative_to(path).as_posix()
-            result[n]=p.read_bytes() if p.suffix.lower() in {".json",".json5",".lua"} and p.stat().st_size<=MAX_ENTRY else None
+            result[n]=p.read_bytes() if p.suffix.lower() in {".json",".json5",".lua",".def"} and p.stat().st_size<=MAX_ENTRY else None
         return result
     with checked_zip(zipfile.ZipFile(path)) as z:
-        return {i.filename:z.read(i) if PurePosixPath(i.filename).suffix.lower() in {".json",".json5",".lua"} else None
+        return {i.filename:z.read(i) if PurePosixPath(i.filename).suffix.lower() in {".json",".json5",".lua",".def"} else None
                 for i in z.infolist() if not i.is_dir()}
