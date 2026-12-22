@@ -1,0 +1,129 @@
+# Install in misiokles/vcmi-mods-audit, runner sources at tools/vcmi-qa-runner/.
+# No private data, PAT, mod execution or write permissions.
+name: VCMI QA Runner - Static
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/vcmi-qa-runner.yml'
+      - 'tools/vcmi-qa-runner/**'
+  workflow_run:
+    workflows: ["VCMI Mods Audit - Full"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      audit_run_id:
+        description: "Successful main audit run ID (not preflight)"
+        required: true
+        type: string
+      all_official:
+        description: "Scan all official mods instead of reference matrix"
+        type: boolean
+        default: false
+      strict:
+        description: "Fail workflow on static findings (default report-only)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: vcmi-qa-runner-static
+  cancel-in-progress: false
+jobs:
+  self-test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/vcmi-qa-runner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+  scan:
+    if: github.repository == 'misiokles/vcmi-mods-audit' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate full audit provenance
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.audit_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/misiokles/vcmi-mods-audit/actions/runs/$RUN_ID" > run.json
+          gh api "repos/misiokles/vcmi-mods-audit/actions/runs/$RUN_ID/jobs?per_page=100" > jobs.json
+          gh api "repos/misiokles/vcmi-mods-audit/actions/runs/$RUN_ID/artifacts?per_page=100" > artifacts.json
+          python tools/vcmi-qa-runner/ci/verify_run.py "$RUN_ID" run.json jobs.json artifacts.json "$GITHUB_OUTPUT"
+      - name: Download verified public audit artifact
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.meta.outputs.artifact_id }}
+          DIGEST: ${{ steps.meta.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/misiokles/vcmi-mods-audit/actions/artifacts/$ARTIFACT_ID/zip" > audit-input.zip
+          printf '%s  audit-input.zip\n' "$DIGEST" | sha256sum -c -
+      - name: Static matrix
+        id: scan
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          PIN: ${{ steps.meta.outputs.pin }}
+          ALL: ${{ inputs.all_official }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          python -m pip install -r tools/vcmi-qa-runner/requirements.txt
+          flags=(--matrix tools/vcmi-qa-runner/matrices/reference-mods.json)
+          if [[ "$ALL" == true ]]; then flags=(--all-official); fi
+          rc=0
+          python tools/vcmi-qa-runner/runner.py audit-matrix --audit audit-input.zip --engine-sha "$PIN" "${flags[@]}" --out reports/matrix.json || rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          if [[ -f reports/matrix.json ]]; then
+            python tools/vcmi-qa-runner/runner.py html reports/matrix.json --out reports/matrix.html
+          fi
+          [[ "$rc" == 0 || "$rc" == 1 || "$rc" == 2 ]]
+      - name: Upload small report only
+        if: always() && steps.meta.outputs.skip == 'false' && steps.scan.outputs.exit_code != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcmi-qa-runner-static
+          path: reports/
+          retention-days: 3
+          if-no-files-found: warn
+      - name: Result policy
+        if: steps.meta.outputs.skip == 'false'
+        env:
+          RC: ${{ steps.scan.outputs.exit_code }}
+          STRICT: ${{ inputs.strict }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RC" in
+            0) echo "Static inspection completed; not a runtime PASS." ;;
+            1) echo "::warning::Static findings reported; see matrix artifact."
+               if [[ "$STRICT" == true ]]; then exit 1; fi ;;
+            *) echo "::error::QA input/tool failure"; exit 1 ;;
+          esac
