@@ -1,0 +1,15 @@
+[
+  {"mod":"forge","category":"official"},
+  {"mod":"forge2k","category":"official"},
+  {"mod":"courtyard","category":"official"},
+  {"mod":"grove","category":"official"},
+  {"mod":"ruins-town","category":"official"},
+  {"mod":"tarnum","category":"official"},
+  {"mod":"abyss-town","category":"official"},
+  {"mod":"andruids-expansion","category":"official"},
+  {"mod":"factory-creatures","category":"official"},
+  {"mod":"VCMI-Lost-Factory","category":"official"},
+  {"mod":"phoenix-as-a-dream","category":"official"},
+  {"mod":"market-of-time","category":"official"},
+  {"mod":"dark-dwarf-at-arms","category":"additional","repository":"misiokles/dark-dwarf-at-arms"}
+]
