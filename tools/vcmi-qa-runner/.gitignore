@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+reports/
+audit-input.zip
+
+.qa-cache/

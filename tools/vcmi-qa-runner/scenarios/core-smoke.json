@@ -1,0 +1,10 @@
+[
+  {"id":"rmg","seed":1234,"mode":"map"},
+  {"id":"dragonfly","seed":1337,"mode":"battle","attack":"core:fireDragonFly","defend":"core:pikeman","attack_count":10,"defend_count":50},
+  {"id":"ranged","seed":2026,"mode":"battle","attack":"core:archer","defend":"core:griffin","attack_count":40,"defend_count":15},
+  {"id":"high-tier","seed":42,"mode":"battle","attack":"core:angel","defend":"core:blackDragon","attack_count":6,"defend_count":6},
+  {"id":"ranged2","seed":99,"mode":"battle","attack":"core:monk","defend":"core:orc","attack_count":20,"defend_count":40},
+  {"id":"multi","seed":777,"mode":"battle","attack":"core:fireDragonFly","defend":"core:pikeman","attack_count":10,"defend_count":50,"multi":true},
+  {"id":"siege","seed":888,"mode":"battle","attack":"core:crusader","defend":"core:archer","attack_count":25,"defend_count":40,"siege":true},
+  {"id":"stack-rank","seed":444,"mode":"battle","attack":"core:archer","defend":"core:pikeman","attack_count":40,"defend_count":50,"rank":3}
+]
