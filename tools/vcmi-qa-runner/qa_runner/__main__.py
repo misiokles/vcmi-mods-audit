@@ -59,6 +59,11 @@ def main(argv=None):
     a=sub.add_parser("audit-list");a.add_argument("audit");a.add_argument("--engine-sha")
     s=sub.add_parser("scan");s.add_argument("target",nargs="?");s.add_argument("--mod")
     s.add_argument("--category",choices=["official","additional"]);s.add_argument("--repository");s.add_argument("--mod-id")
+    s.add_argument("--save-from",help="Older ZIP or directory of this same mod")
+    s.add_argument("--save-driver",help="Trusted external local load-test adapter")
+    s.add_argument("--save-file",help="Private local save for the adapter")
+    s.add_argument("--save-timeout",type=int,default=120)
+    s.add_argument("--strict-saves",action="store_true",help="Exit 1 on migration review or incomplete evidence")
     s.add_argument("--baseline",help="Previous comparable scan report")
     context_options(s)
     i=sub.add_parser("scan-installed");i.add_argument("--mods-root");context_options(i)
@@ -152,6 +157,13 @@ def main(argv=None):
                 return 2 if errors else 1 if counts["FAIL"] else 0
             if bool(args.target)==bool(args.mod):raise ValueError("Provide local TARGET OR --mod with --audit")
             if args.mod and not audit:raise ValueError("--mod requires --audit")
+            if (args.save_driver or args.save_file) and not (args.save_driver and args.save_file and args.save_from and args.target):
+                raise ValueError("Local save probe needs TARGET, --save-from, --save-driver and --save-file")
+            if args.strict_saves and not args.save_from:
+                raise ValueError("--strict-saves requires --save-from")
+            if args.save_from and Path(args.save_from).is_dir():
+                outside(args.out,args.save_from)
+                outside(args.cache_dir,args.save_from)
             if args.target:
                 if Path(args.target).is_dir():outside(args.out,args.target);outside(args.cache_dir,args.target)
                 files=local_files(args.target)
@@ -162,9 +174,22 @@ def main(argv=None):
                 files=audit.mod_files(row);assets=audit.assets(row)
                 identity={"source":"audit-text-snapshot",**row}
             report=run(files,identity,assets)
+            report["checks"]["SAVE_RUNTIME"]={"NOT_RUN":1}
+            if args.save_from:
+                from .saves import attach
+                attach(report,local_files(args.save_from),files,identity.get("mod_id") or "root")
+                if args.save_driver:
+                    from .saves import probe
+                    probe(report,args.save_driver,args.save_file,args.save_timeout)
+            else:
+                report["checks"]["SAVE_STATIC"]={"NOT_RUN":1}
             if args.baseline:report["regression"]=compare(json.loads(Path(args.baseline).read_text()),report)
             output(args.out,report)
             print(json.dumps({k:report[k] for k in ("status","files","parsed_json","finding_counts","evidence_level","cache")},ensure_ascii=False))
+            if args.save_from:
+                print(json.dumps(report["save_compatibility"]))
+                if args.strict_saves and report["save_compatibility"]["status"]!="NO_STATIC_SIGNAL":
+                    return 1
             return 1 if report["status"]=="FAIL" else 0
     except (ValueError,OSError,KeyError,TypeError,RuntimeError,zipfile.BadZipFile,subprocess.TimeoutExpired) as e:
         print(f"QA input/tool error: {e}",file=sys.stderr);return 2

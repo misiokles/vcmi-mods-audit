@@ -1,4 +1,4 @@
-# VCMI Universal QA Runner 0.3.0 — RUNNER-01–10
+# VCMI Universal QA Runner 0.4.0 — RUNNER-01–10
 
 Python 3.11+ (tested on 3.12.16, Linux), VCMI 1.8. Offline, read-only static QA plus an explicit restored Debian headless adapter. Windows PowerShell, Linux and CI can use the same commands; Windows was not tested. No PAT, no credentials, no cloning, no game data, no source changes. The audit adapter reads the existing **VCMI-Mods-Audit-Full** artifact (outer ZIP, or its unpacked directory), not a new game database.
 
@@ -134,3 +134,37 @@ Proposed install in **misiokles/vcmi-mods-audit**:
 - Uses repository-scoped ephemeral GITHUB_TOKEN only to read same-repository artifact metadata/ZIP; checkout credentials are not persisted. No PAT, private repositories, external artifact copy, game data or runtime execution in GitHub CI.
 - Only small JSON/HTML reports uploaded, 3-day retention. By default static findings produce warning rather than masking them or failing the upstream audit workflow; input/tool errors fail this runner job. Strict manual mode returns failure on static errors.
 - No schedule duplication, no production merge by the runner. The proposed workflow still needs a first successful GitHub run after merge, including verification of actual API metadata, artifact download and upload. Local unit tests, real snapshot matrix, and real same-pin private runtime smoke were executed separately. No public headless mod activation or specific scripted gameplay tests are asserted.
+
+## Save compatibility (0.4.0)
+
+For migration QA use one old and one new snapshot of the same mod, with a stable root ID.
+Keep the actual previous build when possible. A moving branch may differ from the installed build.
+
+    python runner.py scan new.zip --mod-id ruins-town --save-from old.zip --out migration.json
+    python runner.py html migration.json --out migration.html
+
+Both local inputs accept directories or ZIP files. The current snapshot can also come from
+the existing scan --audit ... --mod ... command. Use --strict-saves for exit 1 on REVIEW or
+INCOMPLETE. Ordinary static failures remain failures. Invalid inputs return 2.
+Without a previous snapshot the scan marks both checks NOT_RUN. Scheduled matrix scans
+do not fetch historical releases. The ordinary --baseline option compares scan findings.
+
+Review SAVE_* findings across all packaged variants including disabled submods. Scope
+matches are candidates only. Removed IDs include possible renames. Explicit patch keys
+are compared literally. Numeric id fields, town buildings and object types are included.
+Lua changes require manual persistence review. Static checks do not model effective load
+order, scripted state, aliases, merged patches or every custom filesystem.
+NO_STATIC_SIGNAL never certifies loadability.
+
+Optional private load check for a local target, outside CI, requires a separately supplied
+trusted executable adapter configured with the intended engine, mod build and preset.
+The bundled map/battle driver does not implement this interface. Append
+--save-driver /absolute/adapter --save-file old.vsgm1 --save-timeout 120.
+The adapter receives only a temporary copy path and runs in a temporary working directory.
+It must verify the engine and active preset, actually load the game, and only then return
+zero and print the single line PASS SAVE_LOADED followed by a space and the lowercase
+SHA-256 of the original input bytes. Send diagnostics to stderr. Any other outcome fails
+the probe, without proving the save itself is corrupt. Only use trusted local software.
+The runner records hashes and outcome, never the save or logs. A pass covers that fixture
+only and leaves static warnings intact. For release QA repeat with saves exercising each
+active edition, built structures, map objects, learned spells and persisted script state.
